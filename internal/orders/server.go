@@ -339,6 +339,18 @@ type ManagerState struct {
 		StopPrice  float64 `json:"stop_price"`
 		ReduceOnly bool    `json:"reduce_only"`
 	} `json:"open_orders"`
+	// Resting is the limit entries the manager follows (v0.3.0 on): each
+	// rests beside its stop, and its target is placed at the fill.
+	Resting []struct {
+		Symbol  string    `json:"symbol"`
+		Side    string    `json:"side"`
+		EntryID string    `json:"entry_id"`
+		Qty     float64   `json:"qty"`
+		Entry   float64   `json:"entry"`
+		Stop    float64   `json:"stop"`
+		Target  float64   `json:"target"`
+		Expires time.Time `json:"expires"`
+	} `json:"resting"`
 }
 
 // Managers lists the user's order managers.

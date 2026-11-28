@@ -479,6 +479,7 @@ func (a *AIOrders) setupText() string {
 		fmt.Fprintf(&b, "Orders from your AI go to your order manager (%s), a program on a server of yours that holds the exchange key and your limits (executor: remote in %s). This computer holds no exchange key.\n", who, a.Path)
 		b.WriteString("order_propose sends a position drawing to it through kdraigo: it builds the exact order on its account's numbers and its limits, and the user confirms it on kdraigo.com/chart or in Telegram; it places it with its stop and target, also while this computer is closed.\n")
 		b.WriteString("Through it: order_propose (a position from a drawing), order_close, order_cancel, order_move_stop and order_move_target, each confirmed by the user; order_positions reads what it last reported (every 15 s). The user can also trade it by hand from the Chart page, where it is one of the wallets.\n")
+		b.WriteString("A limit entry (entry_type limit) rests at the drawing's entry beside its stop, which is on the exchange from the start; on Binance the order manager places the target when it fills and cancels the entry if it has not filled in 24 hours (order_cancel takes it back sooner). An order manager older than v0.3.0 refuses limits on Binance.\n")
 		return b.String()
 	}
 	switch {
@@ -929,6 +930,17 @@ func (a *AIOrders) positionsRemote(ctx context.Context, pair string) *mcp.CallTo
 			price = "trigger " + num(o.StopPrice)
 		}
 		fmt.Fprintf(&b, "- resting %s %s %s %s %s, %s (id %s).\n", role, o.Symbol, o.Side, strings.ToLower(o.Type), num(o.Qty), price, o.ID)
+	}
+	for _, r := range s.Resting {
+		if pair != "" && r.Symbol != pair {
+			continue
+		}
+		target := ""
+		if r.Target > 0 {
+			target = "; the manager places the target " + num(r.Target) + " when it fills"
+		}
+		fmt.Fprintf(&b, "- limit entry %s %s %s at %s (id %s), its stop %s on the exchange already%s; cancelled at %s UTC if unfilled.\n",
+			strings.ToUpper(r.Side), num(r.Qty), r.Symbol, num(r.Entry), r.EntryID, num(r.Stop), target, r.Expires.UTC().Format("2006-01-02 15:04"))
 	}
 	return toolText(b.String())
 }

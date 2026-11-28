@@ -101,6 +101,8 @@ func TestOrders_RemoteSetupAndActions(t *testing.T) {
 				map[string]any{"symbol": "XRPUSDT", "side": "long", "qty": 6.4, "entry": 0.9368, "mark": 0.9371, "unrealized": 0.002, "liquidation": 0.47, "stop": 0.923, "target": 0.965},
 			}, "open_orders": []any{
 				map[string]any{"id": "algo:1", "symbol": "XRPUSDT", "side": "SELL", "type": "STOP_LOSS", "qty": 6.4, "stop_price": 0.923, "reduce_only": true},
+			}, "resting": []any{
+				map[string]any{"id": "rq-9", "symbol": "BCHUSDT", "side": "short", "entry_id": "771", "qty": 0.02, "entry": 312.5, "stop": 318, "target": 300, "expires": "2026-11-29T14:00:00Z"},
 			}}}),
 	})
 	out, isErr := call(t, s, "order_setup", nil)
@@ -109,6 +111,7 @@ func TestOrders_RemoteSetupAndActions(t *testing.T) {
 	assert.Contains(t, out, "This computer holds no exchange key")
 	assert.Contains(t, out, "order_close, order_cancel, order_move_stop and order_move_target")
 	assert.Contains(t, out, "order_positions reads what it last reported")
+	assert.Contains(t, out, "places the target when it fills")
 
 	out, isErr = call(t, s, "order_close", map[string]any{"pair": "bchusdt"})
 	assert.True(t, isErr)
@@ -124,6 +127,7 @@ func TestOrders_RemoteSetupAndActions(t *testing.T) {
 	assert.Contains(t, out, "LONG 6.4 XRPUSDT from 0.9368")
 	assert.Contains(t, out, "stop 0.923, target 0.965")
 	assert.Contains(t, out, "resting exit XRPUSDT SELL stop_loss 6.4, trigger 0.923 (id algo:1)")
+	assert.Contains(t, out, "limit entry SHORT 0.02 BCHUSDT at 312.5 (id 771), its stop 318 on the exchange already; the manager places the target 300 when it fills; cancelled at 2026-11-29 14:00 UTC if unfilled.")
 }
 
 func TestConfig_Remote(t *testing.T) {
