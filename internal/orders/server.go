@@ -247,6 +247,18 @@ type PlanInput struct {
 	EntryType string  `json:"entry_type"`
 	Risk      float64 `json:"risk,omitempty"`
 	Manager   string  `json:"manager,omitempty"`
+	// Partials take parts of the position before the drawing's target,
+	// which takes the rest; StopToEntry moves the stop to the entry after the
+	// first.
+	Partials    []Partial `json:"partials,omitempty"`
+	StopToEntry bool      `json:"stop_to_entry,omitempty"`
+}
+
+// Partial is a part of the position taken at a price before the drawing's
+// target.
+type Partial struct {
+	Price    float64 `json:"price"`
+	Fraction float64 `json:"fraction"`
 }
 
 // Request is an order manager's request as research_service keeps it:

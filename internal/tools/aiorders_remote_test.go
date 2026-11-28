@@ -3,6 +3,7 @@ package tools
 import (
 	"crypto/ed25519"
 	"encoding/hex"
+	"github.com/kdraigo/dev_sdk/orderplan"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -58,6 +59,34 @@ func TestOrders_RemoteProposes(t *testing.T) {
 	assert.Contains(t, out, "built by your order manager, waits for the user's yes")
 	assert.Contains(t, out, "15:05 UTC")
 	assert.Contains(t, out, "also while this computer is closed")
+}
+
+// Take profit in parts: the partials go to the order manager, and the
+// ticket it built shows each part.
+func TestOrders_RemotePartials(t *testing.T) {
+	var got map[string]any
+	tk := paperTicket()
+	tk.Targets = []orderplan.TargetLeg{{Price: 66000, Fraction: 0.5, Qty: 0.005}, {Price: 66500, Fraction: 0.25, Qty: 0.002}, {Price: tk.Target, Fraction: 0.25, Qty: 0.003}}
+	tk.StopToEntry = true
+	s := remoteBackend(t, map[string]http.HandlerFunc{
+		orderPlans: recordBody(&got, http.StatusOK, map[string]any{"id": "rq-1", "executor": "om-bots-1", "status": "proposed",
+			"result":   map[string]any{"proposal": "p-1"},
+			"proposal": map[string]any{"id": "p-1", "kind": "open", "status": "pending", "ticket": tk, "executor": "om-bots-1", "expires_at": "2026-11-28T15:05:00Z"}}),
+	})
+	out, isErr := call(t, s, "order_propose", map[string]any{"drawing_id": "ai_1", "entry_type": "market",
+		"partials": []any{map[string]any{"price": 66000, "fraction": 0.5}, map[string]any{"price": 66500, "fraction": 0.25}}, "stop_to_entry": true})
+	require.False(t, isErr, out)
+	assert.Equal(t, []any{map[string]any{"price": 66000.0, "fraction": 0.5}, map[string]any{"price": 66500.0, "fraction": 0.25}}, got["partials"])
+	assert.Equal(t, true, got["stop_to_entry"])
+	assert.Contains(t, out, "targets 0.005 at 66000, 0.002 at 66500")
+	assert.Contains(t, out, "moves the stop to the entry once the first part is taken")
+
+	out, isErr = call(t, s, "order_propose", map[string]any{"drawing_id": "ai_1", "entry_type": "market", "partials": []any{map[string]any{"price": 66000, "fraction": 1}}})
+	assert.True(t, isErr)
+	assert.Contains(t, out, "partials[0]")
+	out, isErr = call(t, s, "order_propose", map[string]any{"drawing_id": "ai_1", "entry_type": "market", "paper_wallet": "active", "partials": []any{map[string]any{"price": 66000, "fraction": 0.5}}})
+	assert.True(t, isErr)
+	assert.Contains(t, out, "not on a paper wallet")
 }
 
 func TestOrders_RemoteRefused(t *testing.T) {

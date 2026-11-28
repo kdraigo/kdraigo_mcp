@@ -544,10 +544,19 @@ func addOrderPropose(s *server.MCPServer, a *AIOrders, srv orders.HTTPServer) {
 		mcp.WithString("venue", mcp.Description("The drawing's chart venue; empty is the shared chart's")),
 		mcp.WithString("pair", mcp.Description("The drawing's pair, e.g. BTCUSDT; empty is the shared chart's")),
 		mcp.WithNumber("risk", mcp.Description("USDT the user wants to risk on this one, below their limit; empty uses the limit")),
+		mcp.WithArray("partials", mcp.Description(`Take profit in parts, only when the user asked for it: up to 3 parts taken before the drawing's target, nearest first, each a price and the part of the position it takes; the drawing's target takes the rest. E.g. [{"price":0.9385,"fraction":0.5},{"price":0.945,"fraction":0.25}] takes half at 0.9385, a quarter at 0.945 and the rest at the target. Needs the order manager (executor: remote)`)),
+		mcp.WithBoolean("stop_to_entry", mcp.Description("With partials: the order manager moves the stop to the entry once the first part is taken (unless the price is back at the entry). Only when the user asked for it")),
 		mcp.WithString("paper_wallet", mcp.Description(paperWalletLocal)),
 		additive(false), local(),
 	)
 	add(s, tool, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		partials, err := readPartials(req)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		if (len(partials) > 0 || req.GetBool("stop_to_entry", false)) && (!a.Remote || req.GetString("paper_wallet", "") != "") {
+			return mcp.NewToolResultError("partials and stop_to_entry are placed and followed by the user's order manager (executor: remote), not on a paper wallet or from this computer: propose one target, or ask the user to set up their order manager"), nil
+		}
 		if req.GetString("paper_wallet", "") != "" {
 			return paperPropose(ctx, srv, req, orders.KindOpen), nil
 		}
@@ -583,6 +592,45 @@ func addOrderPropose(s *server.MCPServer, a *AIOrders, srv orders.HTTPServer) {
 }
 
 // ticketText is the exact order, as the user will see it to confirm.
+// readPartials reads order_propose's partials.
+func readPartials(req mcp.CallToolRequest) ([]orders.Partial, error) {
+	raw, ok := req.GetArguments()["partials"]
+	if !ok || raw == nil {
+		return nil, nil
+	}
+	list, ok := raw.([]any)
+	if !ok {
+		return nil, errors.New(`partials: a list of {"price": …, "fraction": …}`)
+	}
+	out := make([]orders.Partial, 0, len(list))
+	for i, item := range list {
+		m, ok := item.(map[string]any)
+		price, okP := number(m["price"])
+		fraction, okF := number(m["fraction"])
+		if !ok || !okP || !okF || price <= 0 || fraction <= 0 || fraction >= 1 {
+			return nil, fmt.Errorf("partials[%d]: a price and the part of the position it takes, between 0 and 1", i)
+		}
+		out = append(out, orders.Partial{Price: price, Fraction: fraction})
+	}
+	return out, nil
+}
+
+// number reads a JSON number however the arguments carry it.
+func number(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	case json.Number:
+		f, err := n.Float64()
+		return f, err == nil
+	}
+	return 0, false
+}
+
 func ticketText(t orderplan.Ticket) string {
 	var b strings.Builder
 	entry := fmt.Sprintf("at market (now %s)", num(t.Mark))
@@ -591,8 +639,20 @@ func ticketText(t orderplan.Ticket) string {
 	}
 	fmt.Fprintf(&b, "%s %s on %s, entering %s: %s for %s USDT at %gx (margin %s).\n",
 		strings.ToUpper(string(t.Side)), t.Symbol, t.Venue, entry, num(t.Qty), num(t.Notional), t.Leverage, num(t.Margin))
-	fmt.Fprintf(&b, "Stop %s (lose %s USDT), target %s (win %s USDT), %.2fR; estimated liquidation %s.\n",
-		num(t.Stop), num(t.Risk), num(t.Target), num(t.Reward), t.RewardRisk, num(t.Liquidation))
+	if len(t.Targets) >= 2 {
+		parts := make([]string, len(t.Targets))
+		for i, l := range t.Targets {
+			parts[i] = num(l.Qty) + " at " + num(l.Price)
+		}
+		fmt.Fprintf(&b, "Stop %s (lose %s USDT), targets %s (win %s USDT together), %.2fR; estimated liquidation %s.\n",
+			num(t.Stop), num(t.Risk), strings.Join(parts, ", "), num(t.Reward), t.RewardRisk, num(t.Liquidation))
+		if t.StopToEntry {
+			b.WriteString("The order manager moves the stop to the entry once the first part is taken.\n")
+		}
+	} else {
+		fmt.Fprintf(&b, "Stop %s (lose %s USDT), target %s (win %s USDT), %.2fR; estimated liquidation %s.\n",
+			num(t.Stop), num(t.Risk), num(t.Target), num(t.Reward), t.RewardRisk, num(t.Liquidation))
+	}
 	passed := 0
 	for _, c := range t.Checks {
 		if c.OK {
@@ -753,10 +813,15 @@ var _ = time.Second
 // remote) and says what it answered: the exact order waiting for the user,
 // or why it refused.
 func (a *AIOrders) proposeRemote(ctx context.Context, req mcp.CallToolRequest) *mcp.CallToolResult {
+	partials, perr := readPartials(req)
+	if perr != nil {
+		return mcp.NewToolResultError(perr.Error())
+	}
 	r, err := a.Server.ProposePlan(ctx, orders.PlanInput{
 		Venue: req.GetString("venue", ""), Pair: strings.ToUpper(req.GetString("pair", "")),
 		DrawingID: req.GetString("drawing_id", ""), EntryType: req.GetString("entry_type", ""),
 		Risk: req.GetFloat("risk", 0), Manager: a.Manager,
+		Partials: partials, StopToEntry: req.GetBool("stop_to_entry", false),
 	})
 	if err != nil {
 		return toolErr(err)
