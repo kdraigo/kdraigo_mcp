@@ -328,6 +328,17 @@ type ManagerState struct {
 		Liquidation float64 `json:"liquidation"`
 		Stop        float64 `json:"stop"`
 		Target      float64 `json:"target"`
+		// Several targets, nearest first, and the manager's following of
+		// them (v0.4.0 on).
+		Targets []struct {
+			Price float64 `json:"price"`
+			Qty   float64 `json:"qty"`
+		} `json:"targets"`
+		Followed     bool `json:"followed"`
+		TargetsDone  int  `json:"targets_done"`
+		TargetsTotal int  `json:"targets_total"`
+		StopToEntry  bool `json:"stop_to_entry"`
+		StopMoved    bool `json:"stop_moved"`
 	} `json:"positions"`
 	OpenOrders []struct {
 		ID         string  `json:"id"`
@@ -342,13 +353,17 @@ type ManagerState struct {
 	// Resting is the limit entries the manager follows (v0.3.0 on): each
 	// rests beside its stop, and its target is placed at the fill.
 	Resting []struct {
-		Symbol  string    `json:"symbol"`
-		Side    string    `json:"side"`
-		EntryID string    `json:"entry_id"`
-		Qty     float64   `json:"qty"`
-		Entry   float64   `json:"entry"`
-		Stop    float64   `json:"stop"`
-		Target  float64   `json:"target"`
+		Symbol  string  `json:"symbol"`
+		Side    string  `json:"side"`
+		EntryID string  `json:"entry_id"`
+		Qty     float64 `json:"qty"`
+		Entry   float64 `json:"entry"`
+		Stop    float64 `json:"stop"`
+		Target  float64 `json:"target"`
+		Targets []struct {
+			Price    float64 `json:"price"`
+			Fraction float64 `json:"fraction"`
+		} `json:"targets"`
 		Expires time.Time `json:"expires"`
 	} `json:"resting"`
 }

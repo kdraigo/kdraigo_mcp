@@ -904,11 +904,29 @@ func (a *AIOrders) positionsRemote(ctx context.Context, pair string) *mcp.CallTo
 			stop = "stop " + num(p.Stop)
 		}
 		target := ""
-		if p.Target > 0 {
+		switch {
+		case len(p.Targets) > 1:
+			parts := make([]string, len(p.Targets))
+			for i, x := range p.Targets {
+				parts[i] = num(x.Qty) + " at " + num(x.Price)
+			}
+			target = ", targets " + strings.Join(parts, ", ")
+		case p.Target > 0:
 			target = ", target " + num(p.Target)
 		}
-		fmt.Fprintf(&b, "- %s %s %s from %s, now %s, P&L %s USDT; %s%s; liquidation %s.\n",
-			strings.ToUpper(p.Side), num(p.Qty), p.Symbol, num(p.Entry), num(p.Mark), num(p.Unrealized), stop, target, num(p.Liquidation))
+		follow := ""
+		if p.Followed && p.TargetsTotal > 1 {
+			follow = fmt.Sprintf(" The order manager follows it: %d of %d targets taken", p.TargetsDone, p.TargetsTotal)
+			switch {
+			case p.StopMoved:
+				follow += ", the stop moved to the entry"
+			case p.StopToEntry:
+				follow += ", the stop moves to the entry after the first"
+			}
+			follow += "."
+		}
+		fmt.Fprintf(&b, "- %s %s %s from %s, now %s, P&L %s USDT; %s%s; liquidation %s.%s\n",
+			strings.ToUpper(p.Side), num(p.Qty), p.Symbol, num(p.Entry), num(p.Mark), num(p.Unrealized), stop, target, num(p.Liquidation), follow)
 	}
 	if shown == 0 {
 		if pair != "" {
@@ -936,7 +954,14 @@ func (a *AIOrders) positionsRemote(ctx context.Context, pair string) *mcp.CallTo
 			continue
 		}
 		target := ""
-		if r.Target > 0 {
+		switch {
+		case len(r.Targets) > 1:
+			prices := make([]string, len(r.Targets))
+			for i, l := range r.Targets {
+				prices[i] = num(l.Price)
+			}
+			target = "; the manager places the targets " + strings.Join(prices, ", ") + " when it fills"
+		case r.Target > 0:
 			target = "; the manager places the target " + num(r.Target) + " when it fills"
 		}
 		fmt.Fprintf(&b, "- limit entry %s %s %s at %s (id %s), its stop %s on the exchange already%s; cancelled at %s UTC if unfilled.\n",
