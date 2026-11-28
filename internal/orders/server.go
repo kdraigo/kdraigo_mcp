@@ -300,3 +300,57 @@ func (s HTTPServer) ProposeActionPlan(ctx context.Context, in ActionPlanInput) (
 	var r Request
 	return &r, s.do(ctx, http.MethodPost, "/orders/actions", nil, in, &r)
 }
+
+// ManagerView is one of the user's order managers as research_service lists
+// it, with its last state when read alone.
+type ManagerView struct {
+	ID      string        `json:"id"`
+	Name    string        `json:"name"`
+	Venue   string        `json:"venue"`
+	Network string        `json:"network"`
+	Online  bool          `json:"online"`
+	Active  bool          `json:"active"`
+	StateAt *time.Time    `json:"state_at,omitempty"`
+	State   *ManagerState `json:"state,omitempty"`
+}
+
+// ManagerState is what an order manager last reported it holds.
+type ManagerState struct {
+	Available float64 `json:"available"`
+	Equity    float64 `json:"equity"`
+	Positions []struct {
+		Symbol      string  `json:"symbol"`
+		Side        string  `json:"side"`
+		Qty         float64 `json:"qty"`
+		Entry       float64 `json:"entry"`
+		Mark        float64 `json:"mark"`
+		Unrealized  float64 `json:"unrealized"`
+		Liquidation float64 `json:"liquidation"`
+		Stop        float64 `json:"stop"`
+		Target      float64 `json:"target"`
+	} `json:"positions"`
+	OpenOrders []struct {
+		ID         string  `json:"id"`
+		Symbol     string  `json:"symbol"`
+		Side       string  `json:"side"`
+		Type       string  `json:"type"`
+		Qty        float64 `json:"qty"`
+		Price      float64 `json:"price"`
+		StopPrice  float64 `json:"stop_price"`
+		ReduceOnly bool    `json:"reduce_only"`
+	} `json:"open_orders"`
+}
+
+// Managers lists the user's order managers.
+func (s HTTPServer) Managers(ctx context.Context) ([]ManagerView, error) {
+	var r struct {
+		Managers []ManagerView `json:"managers"`
+	}
+	return r.Managers, s.do(ctx, http.MethodGet, "/orders/managers", nil, nil, &r)
+}
+
+// Manager reads one, with its last state.
+func (s HTTPServer) Manager(ctx context.Context, id string) (*ManagerView, error) {
+	var m ManagerView
+	return &m, s.do(ctx, http.MethodGet, "/orders/managers/"+url.PathEscape(id), nil, nil, &m)
+}

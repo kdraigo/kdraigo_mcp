@@ -92,12 +92,23 @@ func TestOrders_RemoteSetupAndActions(t *testing.T) {
 		"/research/api/v1/dev/orders/actions": recordBody(&got, http.StatusOK, map[string]any{"id": "rq-2", "status": "refused",
 			"result": map[string]any{"error": "no position is open on binance_futures BCHUSDT: nothing to close"}}),
 		"/research/api/v1/dev/chart/view": jsonReply(map[string]any{"view": map[string]any{"venue": "binance_futures", "pair": "BCHUSDT"}}),
+		"/research/api/v1/dev/orders/managers": jsonReply(map[string]any{"managers": []any{
+			map[string]any{"id": "om-bots-1", "name": "bots-1", "venue": "binance_futures", "network": "mainnet", "online": true},
+		}}),
+		"/research/api/v1/dev/orders/managers/om-bots-1": jsonReply(map[string]any{"id": "om-bots-1", "name": "bots-1", "venue": "binance_futures", "network": "mainnet", "online": true,
+			"state_at": "2026-11-28T14:21:30Z",
+			"state": map[string]any{"available": 293.76, "equity": 296.78, "positions": []any{
+				map[string]any{"symbol": "XRPUSDT", "side": "long", "qty": 6.4, "entry": 0.9368, "mark": 0.9371, "unrealized": 0.002, "liquidation": 0.47, "stop": 0.923, "target": 0.965},
+			}, "open_orders": []any{
+				map[string]any{"id": "algo:1", "symbol": "XRPUSDT", "side": "SELL", "type": "STOP_LOSS", "qty": 6.4, "stop_price": 0.923, "reduce_only": true},
+			}}}),
 	})
 	out, isErr := call(t, s, "order_setup", nil)
 	require.False(t, isErr, out)
 	assert.Contains(t, out, "go to your order manager (om-bots-1)")
 	assert.Contains(t, out, "This computer holds no exchange key")
 	assert.Contains(t, out, "order_close, order_cancel, order_move_stop and order_move_target")
+	assert.Contains(t, out, "order_positions reads what it last reported")
 
 	out, isErr = call(t, s, "order_close", map[string]any{"pair": "bchusdt"})
 	assert.True(t, isErr)
@@ -108,8 +119,11 @@ func TestOrders_RemoteSetupAndActions(t *testing.T) {
 	assert.Equal(t, "om-bots-1", got["manager"])
 
 	out, isErr = call(t, s, "order_positions", nil)
-	assert.True(t, isErr)
-	assert.Contains(t, out, "next release")
+	require.False(t, isErr, out)
+	assert.Contains(t, out, `Your order manager "bots-1" on binance_futures mainnet, as it reported at 14:21:30 UTC.`)
+	assert.Contains(t, out, "LONG 6.4 XRPUSDT from 0.9368")
+	assert.Contains(t, out, "stop 0.923, target 0.965")
+	assert.Contains(t, out, "resting exit XRPUSDT SELL stop_loss 6.4, trigger 0.923 (id algo:1)")
 }
 
 func TestConfig_Remote(t *testing.T) {

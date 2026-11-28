@@ -287,6 +287,9 @@ func addOrderPositions(s *server.MCPServer, a *AIOrders, srv orders.HTTPServer) 
 		if w := req.GetString("paper_wallet", ""); w != "" {
 			return paperPositions(ctx, srv, w), nil
 		}
+		if a.Remote {
+			return a.positionsRemote(ctx, strings.ToUpper(req.GetString("pair", ""))), nil
+		}
 		e, why := a.ready()
 		if e == nil {
 			return mcp.NewToolResultError(strings.Replace(why, "Nothing was proposed.", "Nothing was read.", 1)), nil
@@ -444,7 +447,7 @@ func actionTextOn(a orderplan.Action, paper bool) string {
 func (a *AIOrders) ready() (*orders.Executor, string) {
 	switch {
 	case a.Remote:
-		return nil, "Orders go to your order manager on its server (executor: remote in " + a.Path + "): what it holds is read on the exchange or the Live page for now (order_positions through it comes in the next release). Nothing was done."
+		return nil, "Orders go to your order manager on its server (executor: remote in " + a.Path + "): order_positions reads what it holds. Nothing was done."
 	case a.Exec != nil:
 		return a.Exec, ""
 	case a.NotSetUp:
@@ -475,7 +478,7 @@ func (a *AIOrders) setupText() string {
 		}
 		fmt.Fprintf(&b, "Orders from your AI go to your order manager (%s), a program on a server of yours that holds the exchange key and your limits (executor: remote in %s). This computer holds no exchange key.\n", who, a.Path)
 		b.WriteString("order_propose sends a position drawing to it through kdraigo: it builds the exact order on its account's numbers and its limits, and the user confirms it on kdraigo.com/chart or in Telegram; it places it with its stop and target, also while this computer is closed.\n")
-		b.WriteString("Through it: order_propose (a position from a drawing), order_close, order_cancel, order_move_stop and order_move_target, each confirmed by the user. order_positions through it comes in the next release: what it holds shows on the Live page and the exchange.\n")
+		b.WriteString("Through it: order_propose (a position from a drawing), order_close, order_cancel, order_move_stop and order_move_target, each confirmed by the user; order_positions reads what it last reported (every 15 s). The user can also trade it by hand from the Chart page, where it is one of the wallets.\n")
 		return b.String()
 	}
 	switch {
@@ -851,4 +854,81 @@ func (a *AIOrders) actRemote(ctx context.Context, kind string, req mcp.CallToolR
 		return mcp.NewToolResultError("Your order manager did not answer within a minute (is it running?). Nothing was proposed.")
 	}
 	return toolText(fmt.Sprintf("Your order manager has not answered yet (request %s): order_list shows the proposal once it does.", r.ID))
+}
+
+// positionsRemote is order_positions with executor: remote: what the user's
+// order manager last reported it holds (it reports every 15 s).
+func (a *AIOrders) positionsRemote(ctx context.Context, pair string) *mcp.CallToolResult {
+	list, err := a.Server.Managers(ctx)
+	if err != nil {
+		return toolErr(err)
+	}
+	var pick *orders.ManagerView
+	for i := range list {
+		m := &list[i]
+		if (a.Manager != "" && a.Manager != "active" && m.ID == a.Manager) || ((a.Manager == "" || a.Manager == "active") && m.Online && pick == nil) {
+			pick = m
+		}
+	}
+	if pick == nil {
+		return mcp.NewToolResultError("No order manager of yours is reporting now (is it running?). Nothing was read.")
+	}
+	m, err := a.Server.Manager(ctx, pick.ID)
+	if err != nil {
+		return toolErr(err)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Your order manager %q on %s %s", m.Name, m.Venue, m.Network)
+	if m.StateAt != nil {
+		fmt.Fprintf(&b, ", as it reported at %s UTC", m.StateAt.UTC().Format("15:04:05"))
+	}
+	if !m.Online {
+		b.WriteString(" (OFFLINE: this is its last report)")
+	}
+	b.WriteString(".\n")
+	s := m.State
+	if s == nil {
+		b.WriteString("It has not reported what it holds yet.\n")
+		return toolText(b.String())
+	}
+	fmt.Fprintf(&b, "Wallet: equity %s USDT, %s free.\n", num(s.Equity), num(s.Available))
+	shown := 0
+	for _, p := range s.Positions {
+		if pair != "" && p.Symbol != pair {
+			continue
+		}
+		shown++
+		stop := "NO STOP on the exchange"
+		if p.Stop > 0 {
+			stop = "stop " + num(p.Stop)
+		}
+		target := ""
+		if p.Target > 0 {
+			target = ", target " + num(p.Target)
+		}
+		fmt.Fprintf(&b, "- %s %s %s from %s, now %s, P&L %s USDT; %s%s; liquidation %s.\n",
+			strings.ToUpper(p.Side), num(p.Qty), p.Symbol, num(p.Entry), num(p.Mark), num(p.Unrealized), stop, target, num(p.Liquidation))
+	}
+	if shown == 0 {
+		if pair != "" {
+			fmt.Fprintf(&b, "No position on %s.\n", pair)
+		} else {
+			b.WriteString("No open position.\n")
+		}
+	}
+	for _, o := range s.OpenOrders {
+		if pair != "" && o.Symbol != pair {
+			continue
+		}
+		role := "entry"
+		if o.ReduceOnly {
+			role = "exit"
+		}
+		price := num(o.Price)
+		if o.StopPrice > 0 {
+			price = "trigger " + num(o.StopPrice)
+		}
+		fmt.Fprintf(&b, "- resting %s %s %s %s %s, %s (id %s).\n", role, o.Symbol, o.Side, strings.ToLower(o.Type), num(o.Qty), price, o.ID)
+	}
+	return toolText(b.String())
 }
