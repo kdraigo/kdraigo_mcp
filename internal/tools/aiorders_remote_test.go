@@ -89,6 +89,40 @@ func TestOrders_RemotePartials(t *testing.T) {
 	assert.Contains(t, out, "not on a paper wallet")
 }
 
+// Conditions go to the order manager as the AI wrote them, a time read as UTC.
+func TestOrders_RemoteConditions(t *testing.T) {
+	var got map[string]any
+	tk := paperTicket()
+	tk.Conditions = []orderplan.Condition{{Kind: orderplan.CloseBelow, Timeframe: "4h", Price: 64200, Applies: orderplan.OnPosition}}
+	s := remoteBackend(t, map[string]http.HandlerFunc{
+		orderPlans: recordBody(&got, http.StatusOK, map[string]any{"id": "rq-1", "executor": "om-bots-1", "status": "proposed",
+			"result":   map[string]any{"proposal": "p-1"},
+			"proposal": map[string]any{"id": "p-1", "kind": "open", "status": "pending", "ticket": tk, "executor": "om-bots-1", "expires_at": "2026-11-28T15:05:00Z"}}),
+	})
+	out, isErr := call(t, s, "order_propose", map[string]any{"drawing_id": "ai_1", "entry_type": "limit", "conditions": []any{
+		map[string]any{"kind": "close_above", "timeframe": "4h", "price": 62615, "applies": "entry"},
+		map[string]any{"kind": "time", "at": "2026-12-01 10:00", "applies": "entry"},
+	}})
+	require.False(t, isErr, out)
+	assert.Equal(t, []any{
+		map[string]any{"kind": "close_above", "timeframe": "4h", "price": 62615.0, "applies": "entry"},
+		map[string]any{"kind": "time", "at": "2026-12-01T10:00:00Z", "applies": "entry"},
+	}, got["conditions"])
+	assert.Contains(t, out, "The order manager will close the position at market if a 4h bar closes below 64200.")
+
+	for args, want := range map[string]map[string]any{
+		`applies:`:           {"kind": "close_below", "timeframe": "1h", "price": 1, "applies": "both"},
+		`needs "at"`:         {"kind": "time", "applies": "entry"},
+		`needs "timeframe"`:  {"kind": "close_below", "price": 1, "applies": "entry"},
+		`.kind: close_above`: {"kind": "touch", "applies": "entry"},
+		`YYYY-MM-DD HH:MM`:   {"kind": "time", "at": "tomorrow", "applies": "entry"},
+	} {
+		out, isErr := call(t, s, "order_propose", map[string]any{"drawing_id": "ai_1", "entry_type": "limit", "conditions": []any{want}})
+		assert.True(t, isErr, args)
+		assert.Contains(t, out, args)
+	}
+}
+
 func TestOrders_RemoteRefused(t *testing.T) {
 	tk := paperTicket()
 	tk.OK = false

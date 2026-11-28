@@ -480,6 +480,7 @@ func (a *AIOrders) setupText() string {
 		b.WriteString("order_propose sends a position drawing to it through kdraigo: it builds the exact order on its account's numbers and its limits, and the user confirms it on kdraigo.com/chart or in Telegram; it places it with its stop and target, also while this computer is closed.\n")
 		b.WriteString("Through it: order_propose (a position from a drawing), order_close, order_cancel, order_move_stop and order_move_target, each confirmed by the user; order_positions reads what it last reported (every 15 s). The user can also trade it by hand from the Chart page, where it is one of the wallets.\n")
 		b.WriteString("A limit entry (entry_type limit) rests at the drawing's entry beside its stop, which is on the exchange from the start; on Binance the order manager places the target when it fills and cancels the entry if it has not filled in 24 hours (order_cancel takes it back sooner). An order manager older than v0.3.0 refuses limits on Binance.\n")
+		b.WriteString("With the user's ask, order_propose also takes partials (profit in parts before the drawing's target, with stop_to_entry) and conditions checked on closed bars: cancel a resting limit entry, or close the position at market, when a bar of a timeframe closes beyond a price, or cancel the entry at a time (an order manager from v0.6.0).\n")
 		return b.String()
 	}
 	switch {
@@ -546,6 +547,7 @@ func addOrderPropose(s *server.MCPServer, a *AIOrders, srv orders.HTTPServer) {
 		mcp.WithNumber("risk", mcp.Description("USDT the user wants to risk on this one, below their limit; empty uses the limit")),
 		mcp.WithArray("partials", mcp.Description(`Take profit in parts, only when the user asked for it: up to 3 parts taken before the drawing's target, nearest first, each a price and the part of the position it takes; the drawing's target takes the rest. E.g. [{"price":0.9385,"fraction":0.5},{"price":0.945,"fraction":0.25}] takes half at 0.9385, a quarter at 0.945 and the rest at the target. Needs the order manager (executor: remote)`)),
 		mcp.WithBoolean("stop_to_entry", mcp.Description("With partials: the order manager moves the stop to the entry once the first part is taken (unless the price is back at the entry). Only when the user asked for it")),
+		mcp.WithArray("conditions", mcp.Description(`Rules the order manager checks on closed bars, only when the user asked for them (up to 4): {"kind":"close_above"|"close_below","timeframe":"5m|15m|30m|1h|2h|4h|1d","price":…,"applies":"entry"|"position"} cancels a resting limit entry ("entry") or closes the open position at market ("position", beside the exchange's stop, which stays) when a bar of that timeframe closes beyond the price; {"kind":"time","at":"2026-12-01 10:00","applies":"entry"} cancels a limit entry not filled by then (UTC; instead of 24 hours). E.g. a plan "off on a 4h close above 62,615" is {"kind":"close_above","timeframe":"4h","price":62615,"applies":"entry"}. Needs the order manager (executor: remote)`)),
 		mcp.WithString("paper_wallet", mcp.Description(paperWalletLocal)),
 		additive(false), local(),
 	)
@@ -554,8 +556,12 @@ func addOrderPropose(s *server.MCPServer, a *AIOrders, srv orders.HTTPServer) {
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		if (len(partials) > 0 || req.GetBool("stop_to_entry", false)) && (!a.Remote || req.GetString("paper_wallet", "") != "") {
-			return mcp.NewToolResultError("partials and stop_to_entry are placed and followed by the user's order manager (executor: remote), not on a paper wallet or from this computer: propose one target, or ask the user to set up their order manager"), nil
+		conds, err := readConditions(req)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		if (len(partials) > 0 || req.GetBool("stop_to_entry", false) || len(conds) > 0) && (!a.Remote || req.GetString("paper_wallet", "") != "") {
+			return mcp.NewToolResultError("partials, stop_to_entry and conditions are placed and followed by the user's order manager (executor: remote), not on a paper wallet or from this computer: propose without them, or ask the user to set up their order manager"), nil
 		}
 		if req.GetString("paper_wallet", "") != "" {
 			return paperPropose(ctx, srv, req, orders.KindOpen), nil
@@ -615,6 +621,61 @@ func readPartials(req mcp.CallToolRequest) ([]orders.Partial, error) {
 	return out, nil
 }
 
+// readConditions reads order_propose's conditions.
+func readConditions(req mcp.CallToolRequest) ([]orderplan.Condition, error) {
+	raw, ok := req.GetArguments()["conditions"]
+	if !ok || raw == nil {
+		return nil, nil
+	}
+	list, ok := raw.([]any)
+	if !ok {
+		return nil, errors.New(`conditions: a list of {"kind": …, "timeframe": …, "price": …, "applies": …}`)
+	}
+	out := make([]orderplan.Condition, 0, len(list))
+	for i, item := range list {
+		m, ok := item.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("conditions[%d]: an object", i)
+		}
+		c := orderplan.Condition{Kind: orderplan.ConditionKind(fmt.Sprint(m["kind"])), Applies: fmt.Sprint(m["applies"])}
+		if tf, ok := m["timeframe"].(string); ok {
+			c.Timeframe = tf
+		}
+		if p, ok := number(m["price"]); ok {
+			c.Price = p
+		}
+		if at, ok := m["at"].(string); ok && at != "" {
+			t, err := parseUTC(at)
+			if err != nil {
+				return nil, fmt.Errorf("conditions[%d].at: %v", i, err)
+			}
+			c.At = t
+		}
+		switch {
+		case c.Applies != orderplan.OnEntry && c.Applies != orderplan.OnPosition:
+			return nil, fmt.Errorf(`conditions[%d].applies: "entry" (cancel the resting entry) or "position" (close the position)`, i)
+		case c.Kind == orderplan.AtTime && c.At.IsZero():
+			return nil, fmt.Errorf(`conditions[%d]: a time condition needs "at"`, i)
+		case (c.Kind == orderplan.CloseAbove || c.Kind == orderplan.CloseBelow) && (c.Timeframe == "" || c.Price <= 0):
+			return nil, fmt.Errorf(`conditions[%d]: a close condition needs "timeframe" and "price"`, i)
+		case c.Kind != orderplan.AtTime && c.Kind != orderplan.CloseAbove && c.Kind != orderplan.CloseBelow:
+			return nil, fmt.Errorf(`conditions[%d].kind: close_above, close_below or time`, i)
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+// parseUTC reads "2026-12-01 10:00" (UTC) or RFC 3339.
+func parseUTC(s string) (time.Time, error) {
+	for _, layout := range []string{"2006-01-02 15:04", "2006-01-02T15:04", time.RFC3339} {
+		if t, err := time.ParseInLocation(layout, s, time.UTC); err == nil {
+			return t.UTC(), nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("%q: YYYY-MM-DD HH:MM in UTC", s)
+}
+
 // number reads a JSON number however the arguments carry it.
 func number(v any) (float64, bool) {
 	switch n := v.(type) {
@@ -652,6 +713,9 @@ func ticketText(t orderplan.Ticket) string {
 	} else {
 		fmt.Fprintf(&b, "Stop %s (lose %s USDT), target %s (win %s USDT), %.2fR; estimated liquidation %s.\n",
 			num(t.Stop), num(t.Risk), num(t.Target), num(t.Reward), t.RewardRisk, num(t.Liquidation))
+	}
+	for _, c := range t.Conditions {
+		b.WriteString("The order manager will " + c.Text() + ".\n")
 	}
 	passed := 0
 	for _, c := range t.Checks {
@@ -817,11 +881,15 @@ func (a *AIOrders) proposeRemote(ctx context.Context, req mcp.CallToolRequest) *
 	if perr != nil {
 		return mcp.NewToolResultError(perr.Error())
 	}
+	conds, cerr := readConditions(req)
+	if cerr != nil {
+		return mcp.NewToolResultError(cerr.Error())
+	}
 	r, err := a.Server.ProposePlan(ctx, orders.PlanInput{
 		Venue: req.GetString("venue", ""), Pair: strings.ToUpper(req.GetString("pair", "")),
 		DrawingID: req.GetString("drawing_id", ""), EntryType: req.GetString("entry_type", ""),
 		Risk: req.GetFloat("risk", 0), Manager: a.Manager,
-		Partials: partials, StopToEntry: req.GetBool("stop_to_entry", false),
+		Partials: partials, StopToEntry: req.GetBool("stop_to_entry", false), Conditions: conds,
 	})
 	if err != nil {
 		return toolErr(err)
@@ -990,6 +1058,9 @@ func (a *AIOrders) positionsRemote(ctx context.Context, pair string) *mcp.CallTo
 			}
 			follow += "."
 		}
+		for _, c := range p.Conditions {
+			follow += " It will " + c.Text() + "."
+		}
 		fmt.Fprintf(&b, "- %s %s %s from %s, now %s, P&L %s USDT; %s%s; liquidation %s.%s\n",
 			strings.ToUpper(p.Side), num(p.Qty), p.Symbol, num(p.Entry), num(p.Mark), num(p.Unrealized), stop, target, num(p.Liquidation), follow)
 	}
@@ -1029,8 +1100,14 @@ func (a *AIOrders) positionsRemote(ctx context.Context, pair string) *mcp.CallTo
 		case r.Target > 0:
 			target = "; the manager places the target " + num(r.Target) + " when it fills"
 		}
-		fmt.Fprintf(&b, "- limit entry %s %s %s at %s (id %s), its stop %s on the exchange already%s; cancelled at %s UTC if unfilled.\n",
-			strings.ToUpper(r.Side), num(r.Qty), r.Symbol, num(r.Entry), r.EntryID, num(r.Stop), target, r.Expires.UTC().Format("2006-01-02 15:04"))
+		conds := ""
+		for _, c := range r.Conditions {
+			if c.Kind != orderplan.AtTime {
+				conds += " It will " + c.Text() + "."
+			}
+		}
+		fmt.Fprintf(&b, "- limit entry %s %s %s at %s (id %s), its stop %s on the exchange already%s; cancelled at %s UTC if unfilled.%s\n",
+			strings.ToUpper(r.Side), num(r.Qty), r.Symbol, num(r.Entry), r.EntryID, num(r.Stop), target, r.Expires.UTC().Format("2006-01-02 15:04"), conds)
 	}
 	return toolText(b.String())
 }

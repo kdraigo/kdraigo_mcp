@@ -252,6 +252,9 @@ type PlanInput struct {
 	// first.
 	Partials    []Partial `json:"partials,omitempty"`
 	StopToEntry bool      `json:"stop_to_entry,omitempty"`
+	// Conditions cancel the resting entry or close the position on a bar's
+	// close, or cancel the entry at a time; the order manager checks them.
+	Conditions []orderplan.Condition `json:"conditions,omitempty"`
 }
 
 // Partial is a part of the position taken at a price before the drawing's
@@ -346,11 +349,12 @@ type ManagerState struct {
 			Price float64 `json:"price"`
 			Qty   float64 `json:"qty"`
 		} `json:"targets"`
-		Followed     bool `json:"followed"`
-		TargetsDone  int  `json:"targets_done"`
-		TargetsTotal int  `json:"targets_total"`
-		StopToEntry  bool `json:"stop_to_entry"`
-		StopMoved    bool `json:"stop_moved"`
+		Followed     bool                  `json:"followed"`
+		TargetsDone  int                   `json:"targets_done"`
+		TargetsTotal int                   `json:"targets_total"`
+		StopToEntry  bool                  `json:"stop_to_entry"`
+		StopMoved    bool                  `json:"stop_moved"`
+		Conditions   []orderplan.Condition `json:"conditions"`
 	} `json:"positions"`
 	OpenOrders []struct {
 		ID         string  `json:"id"`
@@ -376,7 +380,8 @@ type ManagerState struct {
 			Price    float64 `json:"price"`
 			Fraction float64 `json:"fraction"`
 		} `json:"targets"`
-		Expires time.Time `json:"expires"`
+		Conditions []orderplan.Condition `json:"conditions"`
+		Expires    time.Time             `json:"expires"`
 	} `json:"resting"`
 }
 
