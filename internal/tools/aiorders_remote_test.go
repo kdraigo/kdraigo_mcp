@@ -123,6 +123,47 @@ func TestOrders_RemoteConditions(t *testing.T) {
 	}
 }
 
+// Stop rules go to the order manager as the AI wrote them, and the ticket
+// says them in words.
+func TestOrders_RemoteStopRules(t *testing.T) {
+	var got map[string]any
+	tk := paperTicket()
+	tk.StopRules = []orderplan.StopRule{{On: orderplan.OnPriceReach, R: 1, To: orderplan.ToEntryFees}}
+	s := remoteBackend(t, map[string]http.HandlerFunc{
+		orderPlans: recordBody(&got, http.StatusOK, map[string]any{"id": "rq-1", "executor": "om-bots-1", "status": "proposed",
+			"result":   map[string]any{"proposal": "p-1"},
+			"proposal": map[string]any{"id": "p-1", "kind": "open", "status": "pending", "ticket": tk, "executor": "om-bots-1", "expires_at": "2026-11-28T15:05:00Z"}}),
+	})
+	out, isErr := call(t, s, "order_propose", map[string]any{"drawing_id": "ai_1", "entry_type": "market", "stop_rules": []any{
+		map[string]any{"on": "target", "target": 1, "to": "entry"},
+		map[string]any{"on": "price", "r": 1, "to": "entry_fees"},
+		map[string]any{"on": "close", "timeframe": "1h", "kind": "close_above", "price": 66800, "to": "price", "to_price": 65500},
+	}})
+	require.False(t, isErr, out)
+	assert.Equal(t, []any{
+		map[string]any{"on": "target", "target": 1.0, "to": "entry"},
+		map[string]any{"on": "price", "r": 1.0, "to": "entry_fees"},
+		map[string]any{"on": "close", "timeframe": "1h", "kind": "close_above", "price": 66800.0, "to": "price", "to_price": 65500.0},
+	}, got["stop_rules"])
+	assert.Contains(t, out, "Stop rule: when the price reaches +1R: stop to the entry + fees.")
+
+	for args, want := range map[string]map[string]any{
+		`needs "target"`:    {"on": "target", "to": "entry"},
+		`"price" or "r"`:    {"on": "price", "price": 66000, "r": 1, "to": "entry"},
+		`needs "timeframe"`: {"on": "close", "price": 66000, "to": "entry"},
+		`.on: "target"`:     {"on": "time", "to": "entry"},
+		`needs "to_target"`: {"on": "price", "r": 1, "to": "target"},
+		`.to: "entry"`:      {"on": "price", "r": 1, "to": "liquidation"},
+	} {
+		out, isErr := call(t, s, "order_propose", map[string]any{"drawing_id": "ai_1", "entry_type": "market", "stop_rules": []any{want}})
+		assert.True(t, isErr, args)
+		assert.Contains(t, out, args)
+	}
+	out, isErr = call(t, s, "order_propose", map[string]any{"drawing_id": "ai_1", "entry_type": "market", "paper_wallet": "active", "stop_rules": []any{map[string]any{"on": "price", "r": 1, "to": "entry"}}})
+	assert.True(t, isErr)
+	assert.Contains(t, out, "not on a paper wallet")
+}
+
 func TestOrders_RemoteRefused(t *testing.T) {
 	tk := paperTicket()
 	tk.OK = false
@@ -164,6 +205,10 @@ func TestOrders_RemoteSetupAndActions(t *testing.T) {
 				map[string]any{"symbol": "XRPUSDT", "side": "long", "qty": 6.4, "entry": 0.9368, "mark": 0.9371, "unrealized": 0.002, "liquidation": 0.47, "stop": 0.923, "target": 0.965},
 				map[string]any{"symbol": "ADAUSDT", "side": "long", "qty": 20, "entry": 0.41, "mark": 0.42, "unrealized": 0.2, "liquidation": 0.21, "stop": 0.41, "target": 0.43,
 					"targets": []any{map[string]any{"price": 0.43, "qty": 5}, map[string]any{"price": 0.44, "qty": 5}}, "followed": true, "targets_done": 1, "targets_total": 3, "stop_to_entry": true, "stop_moved": true},
+				map[string]any{"symbol": "DOGEUSDT", "side": "long", "qty": 30, "entry": 0.2, "mark": 0.21, "unrealized": 0.3, "liquidation": 0.1, "stop": 0.2, "target": 0.215,
+					"targets": []any{map[string]any{"price": 0.215, "qty": 15}, map[string]any{"price": 0.22, "qty": 15}}, "followed": true, "targets_done": 1, "targets_total": 3, "stop_to_entry": true, "stop_moved": true,
+					"stop_rules": []any{map[string]any{"on": "target", "target": 1, "to": "entry"}, map[string]any{"on": "target", "target": 2, "to": "target", "to_target": 1}},
+					"stop_rules_state": []any{"done", ""}},
 			}, "open_orders": []any{
 				map[string]any{"id": "algo:1", "symbol": "XRPUSDT", "side": "SELL", "type": "STOP_LOSS", "qty": 6.4, "stop_price": 0.923, "reduce_only": true},
 			}, "resting": []any{
@@ -192,6 +237,7 @@ func TestOrders_RemoteSetupAndActions(t *testing.T) {
 	assert.Contains(t, out, "LONG 6.4 XRPUSDT from 0.9368")
 	assert.Contains(t, out, "stop 0.923, target 0.965")
 	assert.Contains(t, out, "targets 5 at 0.43, 5 at 0.44; liquidation 0.21. The order manager follows it: 1 of 3 targets taken, the stop moved to the entry.")
+	assert.Contains(t, out, "The order manager follows it: 1 of 3 targets taken. Stop rules: after target 1: stop to the entry (done); after target 2: stop to target 1 (waiting).", "stop rules say it once")
 	assert.Contains(t, out, "resting exit XRPUSDT SELL stop_loss 6.4, trigger 0.923 (id algo:1)")
 	assert.Contains(t, out, "limit entry SHORT 0.02 BCHUSDT at 312.5 (id 771), its stop 318 on the exchange already; the manager places the target 300 when it fills; cancelled at 2026-11-29 14:00 UTC if unfilled.")
 }

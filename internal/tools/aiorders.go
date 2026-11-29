@@ -481,6 +481,7 @@ func (a *AIOrders) setupText() string {
 		b.WriteString("Through it: order_propose (a position from a drawing), order_close, order_cancel, order_move_stop and order_move_target, each confirmed by the user; order_positions reads what it last reported (every 15 s). The user can also trade it by hand from the Chart page, where it is one of the wallets.\n")
 		b.WriteString("A limit entry (entry_type limit) rests at the drawing's entry beside its stop, which is on the exchange from the start; on Binance the order manager places the target when it fills and cancels the entry if it has not filled in 24 hours (order_cancel takes it back sooner). An order manager older than v0.3.0 refuses limits on Binance.\n")
 		b.WriteString("With the user's ask, order_propose also takes partials (profit in parts before the drawing's target, with stop_to_entry) and conditions checked on closed bars: cancel a resting limit entry, or close the position at market, when a bar of a timeframe closes beyond a price, or cancel the entry at a time (an order manager from v0.6.0).\n")
+		b.WriteString("And stop_rules: move the stop when a target fills, the price reaches a level or +kR, or a bar closes beyond a level; to the entry, the entry + fees, a target or a price. The stop only ever tightens (an order manager from v0.7.0).\n")
 		return b.String()
 	}
 	switch {
@@ -548,6 +549,7 @@ func addOrderPropose(s *server.MCPServer, a *AIOrders, srv orders.HTTPServer) {
 		mcp.WithArray("partials", mcp.Description(`Take profit in parts, only when the user asked for it: up to 3 parts taken before the drawing's target, nearest first, each a price and the part of the position it takes; the drawing's target takes the rest. E.g. [{"price":0.9385,"fraction":0.5},{"price":0.945,"fraction":0.25}] takes half at 0.9385, a quarter at 0.945 and the rest at the target. Needs the order manager (executor: remote)`)),
 		mcp.WithBoolean("stop_to_entry", mcp.Description("With partials: the order manager moves the stop to the entry once the first part is taken (unless the price is back at the entry). Only when the user asked for it")),
 		mcp.WithArray("conditions", mcp.Description(`Rules the order manager checks on closed bars, only when the user asked for them (up to 4): {"kind":"close_above"|"close_below","timeframe":"5m|15m|30m|1h|2h|4h|1d","price":…,"applies":"entry"|"position"} cancels a resting limit entry ("entry") or closes the open position at market ("position", beside the exchange's stop, which stays) when a bar of that timeframe closes beyond the price; {"kind":"time","at":"2026-12-01 10:00","applies":"entry"} cancels a limit entry not filled by then (UTC; instead of 24 hours). E.g. a plan "off on a 4h close above 62,615" is {"kind":"close_above","timeframe":"4h","price":62615,"applies":"entry"}. Needs the order manager (executor: remote)`)),
+		mcp.WithArray("stop_rules", mcp.Description(stopRulesHelp)),
 		mcp.WithString("paper_wallet", mcp.Description(paperWalletLocal)),
 		additive(false), local(),
 	)
@@ -560,8 +562,12 @@ func addOrderPropose(s *server.MCPServer, a *AIOrders, srv orders.HTTPServer) {
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		if (len(partials) > 0 || req.GetBool("stop_to_entry", false) || len(conds) > 0) && (!a.Remote || req.GetString("paper_wallet", "") != "") {
-			return mcp.NewToolResultError("partials, stop_to_entry and conditions are placed and followed by the user's order manager (executor: remote), not on a paper wallet or from this computer: propose without them, or ask the user to set up their order manager"), nil
+		rules, err := readStopRules(req)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		if (len(partials) > 0 || req.GetBool("stop_to_entry", false) || len(conds) > 0 || len(rules) > 0) && (!a.Remote || req.GetString("paper_wallet", "") != "") {
+			return mcp.NewToolResultError("partials, stop_to_entry, conditions and stop_rules are placed and followed by the user's order manager (executor: remote), not on a paper wallet or from this computer: propose without them, or ask the user to set up their order manager"), nil
 		}
 		if req.GetString("paper_wallet", "") != "" {
 			return paperPropose(ctx, srv, req, orders.KindOpen), nil
@@ -666,6 +672,91 @@ func readConditions(req mcp.CallToolRequest) ([]orderplan.Condition, error) {
 	return out, nil
 }
 
+// stopRulesHelp is order_propose's stop_rules, explained.
+const stopRulesHelp = `Move the stop on events, only when the user asked for it (up to 4; the order manager does it, and the stop only ever tightens): ` +
+	`{"on":"target","target":1,"to":"entry"} after target 1 fills (needs partials; a target before the last); ` +
+	`{"on":"price","r":1,"to":"entry_fees"} when the price reaches +1R from the fill (or "price":… for a level); ` +
+	`{"on":"close","timeframe":"1h","kind":"close_above","price":…,"to":"price","to_price":…} when a bar of 5m, 15m, 30m, 1h, 2h, 4h or 1d closes beyond a level. ` +
+	`"to" is "entry", "entry_fees" (the entry plus the round trip's fees, about 0.1%), "target" with "to_target" (that target's price) or "price" with "to_price". ` +
+	`E.g. "after the first target to breakeven, after the second to the first target" is [{"on":"target","target":1,"to":"entry"},{"on":"target","target":2,"to":"target","to_target":1}]. ` +
+	`Needs the order manager (executor: remote), v0.7.0 on`
+
+// readStopRules reads order_propose's stop_rules.
+func readStopRules(req mcp.CallToolRequest) ([]orderplan.StopRule, error) {
+	raw, ok := req.GetArguments()["stop_rules"]
+	if !ok || raw == nil {
+		return nil, nil
+	}
+	list, ok := raw.([]any)
+	if !ok {
+		return nil, errors.New(`stop_rules: a list of {"on": …, "to": …}`)
+	}
+	out := make([]orderplan.StopRule, 0, len(list))
+	for i, item := range list {
+		m, ok := item.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("stop_rules[%d]: an object", i)
+		}
+		str := func(k string) string { s, _ := m[k].(string); return s }
+		f := func(k string) float64 { v, _ := number(m[k]); return v }
+		r := orderplan.StopRule{
+			On: str("on"), Target: int(f("target")), Price: f("price"), R: f("r"), Timeframe: str("timeframe"),
+			Kind: orderplan.ConditionKind(str("kind")), To: str("to"), ToTarget: int(f("to_target")), ToPrice: f("to_price"),
+		}
+		switch r.On {
+		case orderplan.OnTargetFill:
+			if r.Target < 1 {
+				return nil, fmt.Errorf(`stop_rules[%d]: "on":"target" needs "target" (1, 2 or 3)`, i)
+			}
+		case orderplan.OnPriceReach:
+			if (r.Price > 0) == (r.R > 0) {
+				return nil, fmt.Errorf(`stop_rules[%d]: "on":"price" needs "price" or "r", one of them`, i)
+			}
+		case orderplan.OnBarClose:
+			if r.Timeframe == "" || r.Price <= 0 || (r.Kind != orderplan.CloseAbove && r.Kind != orderplan.CloseBelow) {
+				return nil, fmt.Errorf(`stop_rules[%d]: "on":"close" needs "timeframe", "kind" (close_above or close_below) and "price"`, i)
+			}
+		default:
+			return nil, fmt.Errorf(`stop_rules[%d].on: "target", "price" or "close"`, i)
+		}
+		switch r.To {
+		case orderplan.ToEntry, orderplan.ToEntryFees:
+		case orderplan.ToTarget:
+			if r.ToTarget < 1 {
+				return nil, fmt.Errorf(`stop_rules[%d]: "to":"target" needs "to_target"`, i)
+			}
+		case orderplan.ToPrice:
+			if r.ToPrice <= 0 {
+				return nil, fmt.Errorf(`stop_rules[%d]: "to":"price" needs "to_price"`, i)
+			}
+		default:
+			return nil, fmt.Errorf(`stop_rules[%d].to: "entry", "entry_fees", "target" or "price"`, i)
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+// stopRulesText is the rules in words with their states: "after target 1:
+// stop to the entry (done); after target 2: stop to target 1 (waiting)".
+func stopRulesText(rules []orderplan.StopRule, state []string) string {
+	parts := make([]string, len(rules))
+	for i, r := range rules {
+		parts[i] = r.Text()
+		if i < len(state) {
+			switch state[i] {
+			case "":
+				parts[i] += " (waiting)"
+			case "due":
+				parts[i] += " (its event came; the move waits for the price to leave room)"
+			default:
+				parts[i] += " (" + state[i] + ")"
+			}
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
 // parseUTC reads "2026-12-01 10:00" (UTC) or RFC 3339.
 func parseUTC(s string) (time.Time, error) {
 	for _, layout := range []string{"2006-01-02 15:04", "2006-01-02T15:04", time.RFC3339} {
@@ -716,6 +807,9 @@ func ticketText(t orderplan.Ticket) string {
 	}
 	for _, c := range t.Conditions {
 		b.WriteString("The order manager will " + c.Text() + ".\n")
+	}
+	for _, r := range t.StopRules {
+		b.WriteString("Stop rule: " + r.Text() + ".\n")
 	}
 	passed := 0
 	for _, c := range t.Checks {
@@ -885,11 +979,15 @@ func (a *AIOrders) proposeRemote(ctx context.Context, req mcp.CallToolRequest) *
 	if cerr != nil {
 		return mcp.NewToolResultError(cerr.Error())
 	}
+	rules, rerr := readStopRules(req)
+	if rerr != nil {
+		return mcp.NewToolResultError(rerr.Error())
+	}
 	r, err := a.Server.ProposePlan(ctx, orders.PlanInput{
 		Venue: req.GetString("venue", ""), Pair: strings.ToUpper(req.GetString("pair", "")),
 		DrawingID: req.GetString("drawing_id", ""), EntryType: req.GetString("entry_type", ""),
 		Risk: req.GetFloat("risk", 0), Manager: a.Manager,
-		Partials: partials, StopToEntry: req.GetBool("stop_to_entry", false), Conditions: conds,
+		Partials: partials, StopToEntry: req.GetBool("stop_to_entry", false), Conditions: conds, StopRules: rules,
 	})
 	if err != nil {
 		return toolErr(err)
@@ -1051,6 +1149,8 @@ func (a *AIOrders) positionsRemote(ctx context.Context, pair string) *mcp.CallTo
 		if p.Followed && p.TargetsTotal > 1 {
 			follow = fmt.Sprintf(" The order manager follows it: %d of %d targets taken", p.TargetsDone, p.TargetsTotal)
 			switch {
+			case len(p.StopRules) > 0:
+				// The stop rules below say it.
 			case p.StopMoved:
 				follow += ", the stop moved to the entry"
 			case p.StopToEntry:
@@ -1060,6 +1160,9 @@ func (a *AIOrders) positionsRemote(ctx context.Context, pair string) *mcp.CallTo
 		}
 		for _, c := range p.Conditions {
 			follow += " It will " + c.Text() + "."
+		}
+		if len(p.StopRules) > 0 {
+			follow += " Stop rules: " + stopRulesText(p.StopRules, p.StopRulesState) + "."
 		}
 		fmt.Fprintf(&b, "- %s %s %s from %s, now %s, P&L %s USDT; %s%s; liquidation %s.%s\n",
 			strings.ToUpper(p.Side), num(p.Qty), p.Symbol, num(p.Entry), num(p.Mark), num(p.Unrealized), stop, target, num(p.Liquidation), follow)
@@ -1105,6 +1208,9 @@ func (a *AIOrders) positionsRemote(ctx context.Context, pair string) *mcp.CallTo
 			if c.Kind != orderplan.AtTime {
 				conds += " It will " + c.Text() + "."
 			}
+		}
+		if len(r.StopRules) > 0 {
+			conds += " Once filled, stop rules: " + stopRulesText(r.StopRules, nil) + "."
 		}
 		fmt.Fprintf(&b, "- limit entry %s %s %s at %s (id %s), its stop %s on the exchange already%s; cancelled at %s UTC if unfilled.%s\n",
 			strings.ToUpper(r.Side), num(r.Qty), r.Symbol, num(r.Entry), r.EntryID, num(r.Stop), target, r.Expires.UTC().Format("2006-01-02 15:04"), conds)

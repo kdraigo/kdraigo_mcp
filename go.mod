@@ -4,7 +4,7 @@ go 1.25.9
 
 require (
 	github.com/google/uuid v1.6.0
-	github.com/kdraigo/dev_sdk v1.14.0
+	github.com/kdraigo/dev_sdk v1.15.0-rc.1
 	github.com/kdraigo/workspaces_knowledge v0.1.0
 	github.com/mark3labs/mcp-go v0.54.1
 	github.com/stretchr/testify v1.11.1

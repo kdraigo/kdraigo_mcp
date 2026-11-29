@@ -255,6 +255,9 @@ type PlanInput struct {
 	// Conditions cancel the resting entry or close the position on a bar's
 	// close, or cancel the entry at a time; the order manager checks them.
 	Conditions []orderplan.Condition `json:"conditions,omitempty"`
+	// StopRules move the stop on events (a target, a price, a bar's close);
+	// the order manager checks them (v0.7.0 on).
+	StopRules []orderplan.StopRule `json:"stop_rules,omitempty"`
 }
 
 // Partial is a part of the position taken at a price before the drawing's
@@ -355,6 +358,10 @@ type ManagerState struct {
 		StopToEntry  bool                  `json:"stop_to_entry"`
 		StopMoved    bool                  `json:"stop_moved"`
 		Conditions   []orderplan.Condition `json:"conditions"`
+		// StopRules and each one's state ("" waiting, due, done, skipped),
+		// v0.7.0 on; StopToEntry is the first of them then.
+		StopRules      []orderplan.StopRule `json:"stop_rules"`
+		StopRulesState []string             `json:"stop_rules_state"`
 	} `json:"positions"`
 	OpenOrders []struct {
 		ID         string  `json:"id"`
@@ -381,6 +388,7 @@ type ManagerState struct {
 			Fraction float64 `json:"fraction"`
 		} `json:"targets"`
 		Conditions []orderplan.Condition `json:"conditions"`
+		StopRules  []orderplan.StopRule  `json:"stop_rules"`
 		Expires    time.Time             `json:"expires"`
 	} `json:"resting"`
 }
