@@ -164,6 +164,42 @@ func TestOrders_RemoteStopRules(t *testing.T) {
 	assert.Contains(t, out, "not on a paper wallet")
 }
 
+// A trail goes to the order manager as the AI wrote it, and the ticket says
+// it in words.
+func TestOrders_RemoteTrail(t *testing.T) {
+	var got map[string]any
+	tk := paperTicket()
+	tk.Trail = &orderplan.Trail{Start: orderplan.TrailAtPrice, StartR: 1, Timeframe: "1h", By: orderplan.ByPercent, Percent: 1.5}
+	s := remoteBackend(t, map[string]http.HandlerFunc{
+		orderPlans: recordBody(&got, http.StatusOK, map[string]any{"id": "rq-1", "executor": "om-bots-1", "status": "proposed",
+			"result":   map[string]any{"proposal": "p-1"},
+			"proposal": map[string]any{"id": "p-1", "kind": "open", "status": "pending", "ticket": tk, "executor": "om-bots-1", "expires_at": "2026-11-28T15:05:00Z"}}),
+	})
+	out, isErr := call(t, s, "order_propose", map[string]any{"drawing_id": "ai_1", "entry_type": "market",
+		"trail": map[string]any{"start": "price", "start_r": 1, "timeframe": "1h", "by": "percent", "percent": 1.5}})
+	require.False(t, isErr, out)
+	assert.Equal(t, map[string]any{"start": "price", "start_r": 1.0, "timeframe": "1h", "by": "percent", "percent": 1.5}, got["trail"])
+	assert.Contains(t, out, "Trail from +1R on 1h bars: 1.5% under the high.")
+
+	for args, want := range map[string]map[string]any{
+		`needs "start_target"`:       {"start": "target", "timeframe": "15m", "by": "bars", "bars": 2},
+		`"start_price" or "start_r"`: {"start": "price", "timeframe": "15m", "by": "bars", "bars": 2},
+		`trail.start: "now"`:         {"start": "bar", "timeframe": "15m", "by": "bars", "bars": 2},
+		`"timeframe"`:                {"start": "now", "by": "bars", "bars": 2},
+		`needs "atr_mult"`:           {"start": "now", "timeframe": "15m", "by": "atr"},
+		`trail.by: "distance"`:       {"start": "now", "timeframe": "15m", "by": "sar"},
+		`"by":"distance" needs`:      {"start": "now", "timeframe": "15m", "by": "distance"},
+	} {
+		out, isErr := call(t, s, "order_propose", map[string]any{"drawing_id": "ai_1", "entry_type": "market", "trail": want})
+		assert.True(t, isErr, args)
+		assert.Contains(t, out, args)
+	}
+	out, isErr = call(t, s, "order_propose", map[string]any{"drawing_id": "ai_1", "entry_type": "market", "paper_wallet": "active",
+		"trail": map[string]any{"start": "now", "timeframe": "5m", "by": "bars", "bars": 2}})
+	assert.True(t, isErr)
+	assert.Contains(t, out, "not on a paper wallet")
+}
+
 func TestOrders_RemoteRefused(t *testing.T) {
 	tk := paperTicket()
 	tk.OK = false
@@ -207,12 +243,15 @@ func TestOrders_RemoteSetupAndActions(t *testing.T) {
 					"targets": []any{map[string]any{"price": 0.43, "qty": 5}, map[string]any{"price": 0.44, "qty": 5}}, "followed": true, "targets_done": 1, "targets_total": 3, "stop_to_entry": true, "stop_moved": true},
 				map[string]any{"symbol": "DOGEUSDT", "side": "long", "qty": 30, "entry": 0.2, "mark": 0.21, "unrealized": 0.3, "liquidation": 0.1, "stop": 0.2, "target": 0.215,
 					"targets": []any{map[string]any{"price": 0.215, "qty": 15}, map[string]any{"price": 0.22, "qty": 15}}, "followed": true, "targets_done": 1, "targets_total": 3, "stop_to_entry": true, "stop_moved": true,
-					"stop_rules": []any{map[string]any{"on": "target", "target": 1, "to": "entry"}, map[string]any{"on": "target", "target": 2, "to": "target", "to_target": 1}},
-					"stop_rules_state": []any{"done", ""}},
+					"stop_rules":       []any{map[string]any{"on": "target", "target": 1, "to": "entry"}, map[string]any{"on": "target", "target": 2, "to": "target", "to_target": 1}},
+					"stop_rules_state": []any{"done", ""},
+					"trail":            map[string]any{"start": "target", "start_target": 1, "timeframe": "15m", "by": "atr", "atr_period": 14, "atr_mult": 2},
+					"trail_started":    "2026-11-28T14:00:00Z", "trail_best": 0.212, "trail_level": 0.205},
 			}, "open_orders": []any{
 				map[string]any{"id": "algo:1", "symbol": "XRPUSDT", "side": "SELL", "type": "STOP_LOSS", "qty": 6.4, "stop_price": 0.923, "reduce_only": true},
 			}, "resting": []any{
-				map[string]any{"id": "rq-9", "symbol": "BCHUSDT", "side": "short", "entry_id": "771", "qty": 0.02, "entry": 312.5, "stop": 318, "target": 300, "expires": "2026-11-29T14:00:00Z"},
+				map[string]any{"id": "rq-9", "symbol": "BCHUSDT", "side": "short", "entry_id": "771", "qty": 0.02, "entry": 312.5, "stop": 318, "target": 300, "expires": "2026-11-29T14:00:00Z",
+					"trail": map[string]any{"start": "now", "timeframe": "5m", "by": "bars", "bars": 2}},
 			}}}),
 	})
 	out, isErr := call(t, s, "order_setup", nil)
@@ -238,6 +277,8 @@ func TestOrders_RemoteSetupAndActions(t *testing.T) {
 	assert.Contains(t, out, "stop 0.923, target 0.965")
 	assert.Contains(t, out, "targets 5 at 0.43, 5 at 0.44; liquidation 0.21. The order manager follows it: 1 of 3 targets taken, the stop moved to the entry.")
 	assert.Contains(t, out, "The order manager follows it: 1 of 3 targets taken. Stop rules: after target 1: stop to the entry (done); after target 2: stop to target 1 (waiting).", "stop rules say it once")
+	assert.Contains(t, out, " Trail after target 1 on 15m bars: 2 × ATR(14) under the high (started 11-28 14:00 UTC; the best price 0.212; its stop 0.205).")
+	assert.Contains(t, out, "Once filled: trail from the fill on 5m bars: over the high of the last 2 bars.")
 	assert.Contains(t, out, "resting exit XRPUSDT SELL stop_loss 6.4, trigger 0.923 (id algo:1)")
 	assert.Contains(t, out, "limit entry SHORT 0.02 BCHUSDT at 312.5 (id 771), its stop 318 on the exchange already; the manager places the target 300 when it fills; cancelled at 2026-11-29 14:00 UTC if unfilled.")
 }

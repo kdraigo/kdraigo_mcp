@@ -258,6 +258,9 @@ type PlanInput struct {
 	// StopRules move the stop on events (a target, a price, a bar's close);
 	// the order manager checks them (v0.7.0 on).
 	StopRules []orderplan.StopRule `json:"stop_rules,omitempty"`
+	// Trail moves the stop after each closed bar once it started; the order
+	// manager checks it (v0.8.0 on).
+	Trail *orderplan.Trail `json:"trail,omitempty"`
 }
 
 // Partial is a part of the position taken at a price before the drawing's
@@ -362,6 +365,12 @@ type ManagerState struct {
 		// v0.7.0 on; StopToEntry is the first of them then.
 		StopRules      []orderplan.StopRule `json:"stop_rules"`
 		StopRulesState []string             `json:"stop_rules_state"`
+		// Trail, v0.8.0 on: when it started (zero: not yet), the best price
+		// since, and where it last put (or wants) the stop.
+		Trail        *orderplan.Trail `json:"trail"`
+		TrailStarted time.Time        `json:"trail_started"`
+		TrailBest    float64          `json:"trail_best"`
+		TrailLevel   float64          `json:"trail_level"`
 	} `json:"positions"`
 	OpenOrders []struct {
 		ID         string  `json:"id"`
@@ -389,6 +398,7 @@ type ManagerState struct {
 		} `json:"targets"`
 		Conditions []orderplan.Condition `json:"conditions"`
 		StopRules  []orderplan.StopRule  `json:"stop_rules"`
+		Trail      *orderplan.Trail      `json:"trail"`
 		Expires    time.Time             `json:"expires"`
 	} `json:"resting"`
 }

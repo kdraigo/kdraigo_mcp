@@ -482,6 +482,7 @@ func (a *AIOrders) setupText() string {
 		b.WriteString("A limit entry (entry_type limit) rests at the drawing's entry beside its stop, which is on the exchange from the start; on Binance the order manager places the target when it fills and cancels the entry if it has not filled in 24 hours (order_cancel takes it back sooner). An order manager older than v0.3.0 refuses limits on Binance.\n")
 		b.WriteString("With the user's ask, order_propose also takes partials (profit in parts before the drawing's target, with stop_to_entry) and conditions checked on closed bars: cancel a resting limit entry, or close the position at market, when a bar of a timeframe closes beyond a price, or cancel the entry at a time (an order manager from v0.6.0).\n")
 		b.WriteString("And stop_rules: move the stop when a target fills, the price reaches a level or +kR, or a bar closes beyond a level; to the entry, the entry + fees, a target or a price. The stop only ever tightens (an order manager from v0.7.0).\n")
+		b.WriteString("And a trail: after each closed bar of a timeframe the order manager moves the stop behind the best price by a distance, a percent or k × ATR, or under the last N bars' low (over their high for a short), from the fill, after a target or from a price or +kR; only tighter (an order manager from v0.8.0).\n")
 		return b.String()
 	}
 	switch {
@@ -547,9 +548,10 @@ func addOrderPropose(s *server.MCPServer, a *AIOrders, srv orders.HTTPServer) {
 		mcp.WithString("pair", mcp.Description("The drawing's pair, e.g. BTCUSDT; empty is the shared chart's")),
 		mcp.WithNumber("risk", mcp.Description("USDT the user wants to risk on this one, below their limit; empty uses the limit")),
 		mcp.WithArray("partials", mcp.Description(`Take profit in parts, only when the user asked for it: up to 3 parts taken before the drawing's target, nearest first, each a price and the part of the position it takes; the drawing's target takes the rest. E.g. [{"price":0.9385,"fraction":0.5},{"price":0.945,"fraction":0.25}] takes half at 0.9385, a quarter at 0.945 and the rest at the target. Needs the order manager (executor: remote)`)),
-		mcp.WithBoolean("stop_to_entry", mcp.Description("With partials: the order manager moves the stop to the entry once the first part is taken (unless the price is back at the entry). Only when the user asked for it")),
+		mcp.WithBoolean("stop_to_entry", mcp.Description("With partials: the order manager moves the stop to the entry once the first part is taken (with the price back near the entry, it waits until there is room). Only when the user asked for it")),
 		mcp.WithArray("conditions", mcp.Description(`Rules the order manager checks on closed bars, only when the user asked for them (up to 4): {"kind":"close_above"|"close_below","timeframe":"5m|15m|30m|1h|2h|4h|1d","price":…,"applies":"entry"|"position"} cancels a resting limit entry ("entry") or closes the open position at market ("position", beside the exchange's stop, which stays) when a bar of that timeframe closes beyond the price; {"kind":"time","at":"2026-12-01 10:00","applies":"entry"} cancels a limit entry not filled by then (UTC; instead of 24 hours). E.g. a plan "off on a 4h close above 62,615" is {"kind":"close_above","timeframe":"4h","price":62615,"applies":"entry"}. Needs the order manager (executor: remote)`)),
 		mcp.WithArray("stop_rules", mcp.Description(stopRulesHelp)),
+		mcp.WithObject("trail", mcp.Description(trailHelp)),
 		mcp.WithString("paper_wallet", mcp.Description(paperWalletLocal)),
 		additive(false), local(),
 	)
@@ -566,8 +568,12 @@ func addOrderPropose(s *server.MCPServer, a *AIOrders, srv orders.HTTPServer) {
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		if (len(partials) > 0 || req.GetBool("stop_to_entry", false) || len(conds) > 0 || len(rules) > 0) && (!a.Remote || req.GetString("paper_wallet", "") != "") {
-			return mcp.NewToolResultError("partials, stop_to_entry, conditions and stop_rules are placed and followed by the user's order manager (executor: remote), not on a paper wallet or from this computer: propose without them, or ask the user to set up their order manager"), nil
+		trail, err := readTrail(req)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		if (len(partials) > 0 || req.GetBool("stop_to_entry", false) || len(conds) > 0 || len(rules) > 0 || trail != nil) && (!a.Remote || req.GetString("paper_wallet", "") != "") {
+			return mcp.NewToolResultError("partials, stop_to_entry, conditions, stop_rules and trail are placed and followed by the user's order manager (executor: remote), not on a paper wallet or from this computer: propose without them, or ask the user to set up their order manager"), nil
 		}
 		if req.GetString("paper_wallet", "") != "" {
 			return paperPropose(ctx, srv, req, orders.KindOpen), nil
@@ -737,6 +743,91 @@ func readStopRules(req mcp.CallToolRequest) ([]orderplan.StopRule, error) {
 	return out, nil
 }
 
+// trailHelp is order_propose's trail, explained.
+const trailHelp = `Trail the stop, only when the user asked for it (one per order; the order manager moves the real stop after each closed bar, only tighter, and never within the minimum gap of the price): ` +
+	`"start" is "now" (from the fill), "target" with "start_target" (after that target fills; needs partials, a target before the last) or "price" with "start_price" or "start_r" (when the price reaches a level, or +kR from the fill); ` +
+	`"timeframe" is 5m, 15m, 30m, 1h, 2h, 4h or 1d; ` +
+	`"by" is "distance" with "distance" (price units behind the best price since the start), "percent" with "percent" (0.1 to 20), "atr" with "atr_mult" (0.5 to 10) and "atr_period" (5 to 50, 14 by default; the chandelier stop), or "bars" with "bars" (under the lowest low of the last N closed bars, 1 to 50; over the highest high for a short). ` +
+	`E.g. "after the first target, trail 2 ATR on 15m" is {"start":"target","start_target":1,"timeframe":"15m","by":"atr","atr_mult":2}. ` +
+	`Needs the order manager (executor: remote), v0.8.0 on`
+
+// readTrail reads order_propose's trail.
+func readTrail(req mcp.CallToolRequest) (*orderplan.Trail, error) {
+	raw, ok := req.GetArguments()["trail"]
+	if !ok || raw == nil {
+		return nil, nil
+	}
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return nil, errors.New(`trail: an object {"start": …, "timeframe": …, "by": …}`)
+	}
+	str := func(k string) string { s, _ := m[k].(string); return s }
+	f := func(k string) float64 { v, _ := number(m[k]); return v }
+	tr := orderplan.Trail{
+		Start: str("start"), StartTarget: int(f("start_target")), StartPrice: f("start_price"), StartR: f("start_r"), Timeframe: str("timeframe"),
+		By: str("by"), Distance: f("distance"), Percent: f("percent"), ATRPeriod: int(f("atr_period")), ATRMult: f("atr_mult"), Bars: int(f("bars")),
+	}
+	switch tr.Start {
+	case orderplan.TrailNow:
+	case orderplan.TrailAfterTarget:
+		if tr.StartTarget < 1 {
+			return nil, errors.New(`trail: "start":"target" needs "start_target" (1, 2 or 3)`)
+		}
+	case orderplan.TrailAtPrice:
+		if (tr.StartPrice > 0) == (tr.StartR > 0) {
+			return nil, errors.New(`trail: "start":"price" needs "start_price" or "start_r", one of them`)
+		}
+	default:
+		return nil, errors.New(`trail.start: "now", "target" or "price"`)
+	}
+	if tr.Timeframe == "" {
+		return nil, errors.New(`trail: "timeframe" (5m, 15m, 30m, 1h, 2h, 4h or 1d)`)
+	}
+	switch tr.By {
+	case orderplan.ByDistance:
+		if tr.Distance <= 0 {
+			return nil, errors.New(`trail: "by":"distance" needs "distance"`)
+		}
+	case orderplan.ByPercent:
+		if tr.Percent <= 0 {
+			return nil, errors.New(`trail: "by":"percent" needs "percent"`)
+		}
+	case orderplan.ByATR:
+		if tr.ATRMult <= 0 {
+			return nil, errors.New(`trail: "by":"atr" needs "atr_mult" (and "atr_period", 14 by default)`)
+		}
+	case orderplan.ByBars:
+		if tr.Bars < 1 {
+			return nil, errors.New(`trail: "by":"bars" needs "bars"`)
+		}
+	default:
+		return nil, errors.New(`trail.by: "distance", "percent", "atr" or "bars"`)
+	}
+	return &tr, nil
+}
+
+// trailText is a trail in words with its state: "Trail after target 1 on 15m
+// bars: 2 × ATR(14) under the high (started 11-29 10:07 UTC; the best price
+// 66200; its stop 65520)".
+func trailText(tr *orderplan.Trail, side string, started time.Time, best, level float64) string {
+	s := capitalized(tr.Text(orderplan.Side(strings.ToLower(side))))
+	if started.IsZero() {
+		return s + " (not started yet)"
+	}
+	s += " (started " + started.UTC().Format("01-02 15:04") + " UTC; the best price " + num(best)
+	if level > 0 {
+		s += "; its stop " + num(level)
+	}
+	return s + ")"
+}
+
+func capitalized(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
+
 // stopRulesText is the rules in words with their states: "after target 1:
 // stop to the entry (done); after target 2: stop to target 1 (waiting)".
 func stopRulesText(rules []orderplan.StopRule, state []string) string {
@@ -810,6 +901,9 @@ func ticketText(t orderplan.Ticket) string {
 	}
 	for _, r := range t.StopRules {
 		b.WriteString("Stop rule: " + r.Text() + ".\n")
+	}
+	if t.Trail != nil {
+		b.WriteString(capitalized(t.Trail.Text(t.Side)) + ".\n")
 	}
 	passed := 0
 	for _, c := range t.Checks {
@@ -983,11 +1077,15 @@ func (a *AIOrders) proposeRemote(ctx context.Context, req mcp.CallToolRequest) *
 	if rerr != nil {
 		return mcp.NewToolResultError(rerr.Error())
 	}
+	trail, terr := readTrail(req)
+	if terr != nil {
+		return mcp.NewToolResultError(terr.Error())
+	}
 	r, err := a.Server.ProposePlan(ctx, orders.PlanInput{
 		Venue: req.GetString("venue", ""), Pair: strings.ToUpper(req.GetString("pair", "")),
 		DrawingID: req.GetString("drawing_id", ""), EntryType: req.GetString("entry_type", ""),
 		Risk: req.GetFloat("risk", 0), Manager: a.Manager,
-		Partials: partials, StopToEntry: req.GetBool("stop_to_entry", false), Conditions: conds, StopRules: rules,
+		Partials: partials, StopToEntry: req.GetBool("stop_to_entry", false), Conditions: conds, StopRules: rules, Trail: trail,
 	})
 	if err != nil {
 		return toolErr(err)
@@ -1164,6 +1262,9 @@ func (a *AIOrders) positionsRemote(ctx context.Context, pair string) *mcp.CallTo
 		if len(p.StopRules) > 0 {
 			follow += " Stop rules: " + stopRulesText(p.StopRules, p.StopRulesState) + "."
 		}
+		if p.Trail != nil {
+			follow += " " + trailText(p.Trail, p.Side, p.TrailStarted, p.TrailBest, p.TrailLevel) + "."
+		}
 		fmt.Fprintf(&b, "- %s %s %s from %s, now %s, P&L %s USDT; %s%s; liquidation %s.%s\n",
 			strings.ToUpper(p.Side), num(p.Qty), p.Symbol, num(p.Entry), num(p.Mark), num(p.Unrealized), stop, target, num(p.Liquidation), follow)
 	}
@@ -1211,6 +1312,9 @@ func (a *AIOrders) positionsRemote(ctx context.Context, pair string) *mcp.CallTo
 		}
 		if len(r.StopRules) > 0 {
 			conds += " Once filled, stop rules: " + stopRulesText(r.StopRules, nil) + "."
+		}
+		if r.Trail != nil {
+			conds += " Once filled: " + r.Trail.Text(orderplan.Side(strings.ToLower(r.Side))) + "."
 		}
 		fmt.Fprintf(&b, "- limit entry %s %s %s at %s (id %s), its stop %s on the exchange already%s; cancelled at %s UTC if unfilled.%s\n",
 			strings.ToUpper(r.Side), num(r.Qty), r.Symbol, num(r.Entry), r.EntryID, num(r.Stop), target, r.Expires.UTC().Format("2006-01-02 15:04"), conds)
