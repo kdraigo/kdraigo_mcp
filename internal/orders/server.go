@@ -333,6 +333,10 @@ type ManagerView struct {
 	Active  bool          `json:"active"`
 	StateAt *time.Time    `json:"state_at,omitempty"`
 	State   *ManagerState `json:"state,omitempty"`
+	// ChecksOrigin: the manager checks where a proposal came from;
+	// AcceptsFrom is what it takes (local, hosted).
+	ChecksOrigin bool     `json:"checks_origin"`
+	AcceptsFrom  []string `json:"accepts_from,omitempty"`
 }
 
 // ManagerState is what an order manager last reported it holds.

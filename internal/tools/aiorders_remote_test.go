@@ -290,3 +290,67 @@ func TestConfig_Remote(t *testing.T) {
 	c.Executor = "cloud"
 	assert.Contains(t, c.Problems()[0], `executor "cloud"`)
 }
+
+// hostedManager is the hosted server, kdraigo faked by routes.
+func hostedManager(t *testing.T, routes map[string]http.HandlerFunc) *server.MCPServer {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h, ok := routes[r.URL.Path]
+		if !ok {
+			t.Errorf("unexpected request %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		h(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	_, priv, _ := ed25519.GenerateKey(nil)
+	signer, err := auth.NewSigner("key-1", hex.EncodeToString(priv))
+	require.NoError(t, err)
+	s := server.NewMCPServer("test", "0")
+	RegisterHosted(s, Deps{HTTP: client.NewHTTP(srv.URL, srv.URL, signer)})
+	return s
+}
+
+// From a browser AI, account "manager" asks the user's order manager through
+// kdraigo, as the local remote mode does, and the answer says where it acts.
+func TestOrders_HostedManager(t *testing.T) {
+	var plan, act map[string]any
+	tk := paperTicket()
+	managers := map[string]any{"managers": []any{
+		map[string]any{"id": "om-bots-1", "name": "bots-1", "venue": "binance_futures", "network": "mainnet", "online": true, "checks_origin": true, "accepts_from": []any{"local", "hosted"}},
+	}}
+	s := hostedManager(t, map[string]http.HandlerFunc{
+		orderPlans: recordBody(&plan, http.StatusOK, map[string]any{"id": "rq-1", "executor": "om-bots-1", "status": "proposed", "origin": "hosted",
+			"result":   map[string]any{"proposal": "p-1"},
+			"proposal": map[string]any{"id": "p-1", "kind": "open", "status": "pending", "ticket": tk, "executor": "om-bots-1", "origin": "hosted", "expires_at": "2026-11-30T15:05:00Z"}}),
+		"/research/api/v1/dev/orders/actions": recordBody(&act, http.StatusOK, map[string]any{"id": "rq-2", "status": "refused",
+			"result": map[string]any{"error": "this order manager takes no proposals from a browser AI (claude.ai, ChatGPT): it takes them from local (accept_proposals_from in its orders.yaml, on its own server; only its owner can change it)"}}),
+		"/research/api/v1/dev/orders/managers": jsonReply(managers),
+		"/research/api/v1/dev/orders/managers/om-bots-1": jsonReply(map[string]any{"id": "om-bots-1", "name": "bots-1", "venue": "binance_futures", "network": "mainnet", "online": true,
+			"checks_origin": true, "accepts_from": []any{"local", "hosted"}, "state_at": "2026-11-30T14:21:30Z",
+			"state": map[string]any{"available": 293.76, "equity": 296.78, "positions": []any{}}}),
+	})
+
+	out, isErr := call(t, s, "order_propose", map[string]any{"account": "manager", "drawing_id": "ai_1", "entry_type": "market", "pair": "xrpusdt",
+		"partials": []any{map[string]any{"price": 0.95, "fraction": 0.5}}})
+	require.False(t, isErr, out)
+	assert.Equal(t, "ai_1", plan["drawing_id"])
+	assert.Equal(t, "XRPUSDT", plan["pair"])
+	assert.NotContains(t, plan, "manager", "the one connected")
+	assert.NotNil(t, plan["partials"], "the manager's own options go through")
+	assert.Contains(t, out, "built by your order manager, waits for the user's yes")
+	assert.Contains(t, out, "on its own server, also once this chat is closed")
+	assert.NotContains(t, out, "this computer")
+
+	out, isErr = call(t, s, "order_close", map[string]any{"account": "manager", "manager": "om-bots-1", "pair": "xrpusdt"})
+	assert.True(t, isErr)
+	assert.Contains(t, out, "takes no proposals from a browser AI")
+	assert.Equal(t, "binance_futures", act["venue"], "the manager's own exchange, not a chart's")
+	assert.Equal(t, "om-bots-1", act["manager"])
+
+	out, isErr = call(t, s, "order_positions", map[string]any{"account": "manager"})
+	require.False(t, isErr, out)
+	assert.Contains(t, out, `Your order manager "bots-1" on binance_futures mainnet`)
+	assert.Contains(t, out, "Takes proposals from: local, hosted. Orders from a browser AI (claude.ai, ChatGPT): yes.")
+}

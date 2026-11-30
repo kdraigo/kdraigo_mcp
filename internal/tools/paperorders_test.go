@@ -67,7 +67,7 @@ func TestPaperOrders_LocalPropose(t *testing.T) {
 		paperProposals: recordBody(&got, http.StatusCreated, map[string]any{"id": "p-1", "kind": "open", "status": "pending", "ticket": tk,
 			"expires_at": "2026-11-19T15:05:00Z", "paper_account": "w-1", "paper_name": "Swing futures", "executor": "kdraigo-paper"}),
 	})
-	out, isErr := call(t, s, "order_propose", map[string]any{"drawing_id": "ai_1", "entry_type": "market", "venue": "binance_futures", "pair": "btcusdt", "paper_wallet": "active"})
+	out, isErr := call(t, s, "order_propose", map[string]any{"account": "paper", "drawing_id": "ai_1", "entry_type": "market", "venue": "binance_futures", "pair": "btcusdt", "paper_wallet": "active"})
 	require.False(t, isErr, out)
 	assert.Equal(t, map[string]any{"kind": "open", "venue": "binance_futures", "pair": "BTCUSDT", "wallet": "active", "drawing_id": "ai_1", "entry_type": "market"}, got)
 	assert.Contains(t, out, "LONG BTCUSDT on binance_futures")
@@ -84,7 +84,7 @@ func TestPaperOrders_Refused(t *testing.T) {
 		"/research/api/v1/dev/chart/view": jsonReply(map[string]any{"view": map[string]any{"venue": "binance_futures", "pair": "ETHUSDT"}}),
 		paperProposals:                    recordBody(&got, http.StatusUnprocessableEntity, map[string]any{"error": "the order did not pass its checks: entry near the price (the drawn entry is 3.4% from the price now)", "ticket": tk}),
 	})
-	out, isErr := call(t, s, "order_propose", map[string]any{"drawing_id": "ai_2", "entry_type": "market"})
+	out, isErr := call(t, s, "order_propose", map[string]any{"account": "paper", "drawing_id": "ai_2", "entry_type": "market"})
 	assert.True(t, isErr)
 	assert.Equal(t, "ETHUSDT", got["pair"], "the shared chart's market")
 	assert.NotContains(t, got, "wallet", "hosted: empty is the active wallet")
@@ -112,7 +112,7 @@ func TestPaperOrders_HostedActionsAndReads(t *testing.T) {
 				{"id": 42, "symbol": "BTCUSDT", "side": "SELL", "type": "LIMIT", "quantity": "0.15", "price": "65900", "reduce_only": true},
 				{"id": 77, "symbol": "BTCUSDT", "side": "BUY", "type": "LIMIT", "quantity": "0.05", "price": "63000"}}}),
 	})
-	out, isErr := call(t, s, "order_move_stop", map[string]any{"paper_wallet": "Scalps", "pair": "BTCUSDT", "stop": 63900})
+	out, isErr := call(t, s, "order_move_stop", map[string]any{"account": "paper", "paper_wallet": "Scalps", "pair": "BTCUSDT", "stop": 63900})
 	require.False(t, isErr, out)
 	assert.Equal(t, "move_stop", got["kind"])
 	assert.Equal(t, 63900.0, got["stop"])
@@ -124,7 +124,7 @@ func TestPaperOrders_HostedActionsAndReads(t *testing.T) {
 	assert.Contains(t, out, "Swing futures (wallet: any perpetual) · id w-1 · ACTIVE on perpetual charts")
 	assert.Contains(t, out, "Paper BTCUSDT (a market's own paper account)")
 
-	out, _ = call(t, s, "order_positions", nil)
+	out, _ = call(t, s, "order_positions", map[string]any{"account": "paper"})
 	assert.Contains(t, out, "Paper wallet Swing futures")
 	assert.Contains(t, out, "LONG BTCUSDT 0.15 from 64000 at 5x · now 64300 · P&L 45 USDT · stop 63600 · target 65900 · liquidation 51800.1", "at the tick (bug #58)")
 	assert.Contains(t, out, "SHORT ADAUSDT 6435 from 0.1554 at 20x · now 0.15226 · P&L 20.21 USDT · no stop · no target · liquidation 0.162358", "no tick: six significant digits")
@@ -141,7 +141,7 @@ func TestPaperOrders_MoveTarget(t *testing.T) {
 		paperProposals: recordBody(&got, http.StatusCreated, map[string]any{"id": "p-3", "kind": "move_target", "status": "confirmed", "ticket": act, "paper_name": "Futures wallet"}),
 	}
 	for _, s := range []*server.MCPServer{backend(t, routes), hostedBackend(t, routes)} {
-		out, isErr := call(t, s, "order_move_target", map[string]any{"paper_wallet": "active", "pair": "ADAUSDT", "target": 0.15})
+		out, isErr := call(t, s, "order_move_target", map[string]any{"account": "paper", "paper_wallet": "active", "pair": "ADAUSDT", "target": 0.15})
 		require.False(t, isErr, out)
 		assert.Equal(t, "move_target", got["kind"])
 		assert.Equal(t, 0.15, got["target"])

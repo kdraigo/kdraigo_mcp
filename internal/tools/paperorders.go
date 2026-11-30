@@ -19,63 +19,10 @@ import (
 // them on the paper exchange after the user's yes on kdraigo.com or in
 // Telegram, with the stop and target the paper exchange then holds. No
 // executor and no exchange key are involved, so the hosted server offers
-// them too, for paper wallets only (the user's decision, 2026-11-19).
+// them too (the user's decision, 2026-11-19), beside the order manager's
+// (hostedorders.go).
 
 const paperWalletDesc = "The paper wallet: \"active\" (the one the user's perpetual charts trade) or a wallet's name or id from paper_wallets"
-
-// RegisterPaperOrders adds the order tools for paper wallets only: what the
-// hosted server offers in place of the local executor's.
-func RegisterPaperOrders(s *server.MCPServer, d Deps) {
-	srv := orders.HTTPServer{HTTP: d.HTTP}
-	paperOnly := "Paper wallets only: virtual money on kdraigo's paper exchange, never the user's exchange account (that needs the local kdraigo-mcp on their computer). "
-	addPaperWallets(s, srv)
-	add(s, mcp.NewTool("order_propose",
-		mcp.WithDescription(paperOnly+"Propose a long-position or short-position drawing on the user's chart as an order on one of their paper wallets. kdraigo sizes it from the wallet's limits, checks it, "+
-			"and shows the exact order on kdraigo.com/chart and in Telegram for the user to confirm (5 minutes); after their yes kdraigo places it with its stop and target. "+
-			"Only when the user asked for an order; ask them market or limit if they did not say. chart_view lists the drawings and their ids."),
-		mcp.WithString("drawing_id", mcp.Required(), mcp.Description("The position drawing's id, from chart_view")),
-		mcp.WithString("entry_type", mcp.Required(), mcp.Enum("market", "limit"), mcp.Description("How the user chose to enter: at market now, or a limit at the drawing's entry")),
-		mcp.WithString("paper_wallet", mcp.Description(paperWalletDesc+"; empty is the active one")),
-		mcp.WithString("venue", mcp.Description("The drawing's chart venue; empty is the shared chart's")),
-		mcp.WithString("pair", mcp.Description("The drawing's pair, e.g. BTCUSDT; empty is the shared chart's")),
-		mcp.WithNumber("risk", mcp.Description("USDT the user wants to risk on this one, below the wallet's limit; empty uses the limit")),
-		additive(false),
-	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return paperPropose(ctx, srv, req, orders.KindOpen), nil
-	})
-	paperAction := func(kind, name, desc string) {
-		opts := []mcp.ToolOption{
-			mcp.WithDescription(paperOnly + desc),
-			mcp.WithString("paper_wallet", mcp.Description(paperWalletDesc+"; empty is the active one")),
-			mcp.WithString("pair", mcp.Description("The contract, e.g. BTCUSDT; empty is the shared chart's")),
-		}
-		switch kind {
-		case orders.KindCancel:
-			opts = append(opts, mcp.WithString("order_id", mcp.Description("The resting entry's id (order_positions); empty when only one rests")))
-		case orders.KindMoveStop:
-			opts = append(opts, mcp.WithNumber("stop", mcp.Required(), mcp.Description("The new stop's price")))
-		case orders.KindMoveTarget:
-			opts = append(opts, mcp.WithNumber("target", mcp.Required(), mcp.Description("The new take-profit's price")))
-		}
-		opts = append(opts, additive(false))
-		add(s, mcp.NewTool(name, opts...), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			return paperPropose(ctx, srv, req, kind), nil
-		})
-	}
-	paperAction(orders.KindClose, "order_close", "Propose closing the position on a contract, all of it, at market; its stop and target are taken back. The user confirms it on kdraigo.com/chart or in Telegram. Only when the user asks to close.")
-	paperAction(orders.KindCancel, "order_cancel", "Propose cancelling a resting limit entry that has not filled, with its attached stop and target. The user confirms it on kdraigo.com/chart or in Telegram. order_positions lists the resting entries and their ids.")
-	paperAction(orders.KindMoveTarget, "order_move_target", "Propose setting an open position's take-profit, or moving the one it has, to a new price: above the price now for a long (below for a short), at least the wallet's minimum gap from it. Afterwards the target and the position's stop work as one OCO (one filling cancels the other); a position with none gets one. The user confirms it on kdraigo.com/chart or in Telegram.")
-	paperAction(orders.KindMoveStop, "order_move_stop", "Propose moving an open position's stop to a new price: below the price now for a long (above for a short), at least the wallet's minimum gap from it, before the liquidation. Afterwards the stop and the position's target work as one OCO (one filling cancels the other); a position with none gets one. The user confirms it on kdraigo.com/chart or in Telegram.")
-	add(s, mcp.NewTool("order_positions",
-		mcp.WithDescription(paperOnly+"What is open on a paper wallet: each position (side, size, entry, the price now, P&L, its stop and target, the liquidation) and the resting entries with their ids. Read it before order_close, order_cancel or order_move_stop. Reads only."),
-		mcp.WithString("paper_wallet", mcp.Description(paperWalletDesc+"; empty is the active one")),
-		readOnly(),
-	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return paperPositions(ctx, srv, req.GetString("paper_wallet", "")), nil
-	})
-	addOrderListWith(s, srv, false)
-	addOrderWithdrawWith(s, srv, false)
-}
 
 func addPaperWallets(s *server.MCPServer, srv orders.HTTPServer) {
 	add(s, mcp.NewTool("paper_wallets",

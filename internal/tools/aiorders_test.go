@@ -3,7 +3,6 @@ package tools
 import (
 	"encoding/json"
 	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/mark3labs/mcp-go/server"
@@ -45,19 +44,29 @@ func TestOrders_Problems(t *testing.T) {
 	assert.Contains(t, out, "not ready on this computer (limits.risk_per_trade is not set; key_file k.yaml can be read by other users)")
 }
 
-// The hosted server never reaches an exchange account: the keys are on the
-// user's computer (PC first, the user's decision D8). It has the order tools
-// for paper wallets only (the user's decision, 2026-11-19).
-func TestOrders_HostedPaperOnly(t *testing.T) {
+// The hosted server never holds an exchange key. Its order tools go to a
+// paper wallet or, through the user's own order manager, to their exchange
+// account, and each names which with account: there is no default (the
+// user, 2026-11-30).
+func TestOrders_HostedNamesTheAccount(t *testing.T) {
 	s := server.NewMCPServer("test", "0")
 	RegisterHosted(s, Deps{})
 	assert.Nil(t, s.GetTool("order_setup"), "no executor to set up")
-	for _, name := range []string{"order_propose", "order_positions", "order_close", "order_cancel", "order_move_stop"} {
+	for _, name := range []string{"order_propose", "order_positions", "order_close", "order_cancel", "order_move_stop", "order_move_target"} {
 		tool := s.GetTool(name)
 		require.NotNil(t, tool, name)
-		assert.True(t, strings.HasPrefix(tool.Tool.Description, "Paper wallets only:"), name)
+		assert.Contains(t, tool.Tool.InputSchema.Properties, "account", name)
+		assert.Contains(t, tool.Tool.InputSchema.Required, "account", name)
 		assert.Contains(t, tool.Tool.InputSchema.Properties, "paper_wallet", name)
+		assert.Contains(t, tool.Tool.InputSchema.Properties, "manager", name)
+		out, isErr := call(t, s, name, map[string]any{"drawing_id": "ai_1", "entry_type": "market", "stop": 1, "target": 2})
+		assert.True(t, isErr, name)
+		assert.Contains(t, out, `"paper"`, name)
+		assert.Contains(t, out, `"manager"`, name)
 	}
+	out, isErr := call(t, s, "order_propose", map[string]any{"account": "paper", "drawing_id": "ai_1", "entry_type": "market", "stop_rules": []any{map[string]any{"on": "price", "r": 1, "to": "entry"}}})
+	assert.True(t, isErr)
+	assert.Contains(t, out, "the order manager's")
 	for _, name := range []string{"order_list", "order_withdraw", "paper_wallets"} {
 		assert.NotNil(t, s.GetTool(name), name)
 	}
@@ -91,8 +100,10 @@ func TestResultLine(t *testing.T) {
 // wallets only, the local one on the exchange account or a paper wallet.
 func TestOrders_Instructions(t *testing.T) {
 	hosted, local := Instructions(true), Instructions(false)
-	assert.Contains(t, hosted, "a trade plan is a drawing. Here an order exists only on the user's paper wallets (virtual money)")
-	assert.Contains(t, hosted, "A real-money order needs the local kdraigo-mcp")
+	assert.Contains(t, hosted, "a trade plan is a drawing. Here an order exists only through order_propose")
+	assert.Contains(t, hosted, `account "paper"`)
+	assert.Contains(t, hosted, "Ask which when they did not say: never guess.")
+	assert.Contains(t, hosted, "nothing from here is placed without asking")
 	assert.Contains(t, local, "a trade plan is a drawing. Here an order exists only through order_propose")
 	assert.Contains(t, local, "With paper_wallet it is on one of their paper wallets instead")
 	for _, s := range []string{hosted, local} {

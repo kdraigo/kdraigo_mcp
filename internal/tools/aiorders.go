@@ -27,7 +27,7 @@ import (
 // exchange account: the local server only; the executor in this process holds
 // the exchange keys and places what the user confirms on kdraigo.com. On a
 // paper wallet (paperorders.go): kdraigo places it, and the hosted server
-// offers those tools too (RegisterPaperOrders).
+// offers those tools too, and the order manager's (RegisterHostedOrders).
 
 // AIOrders is this computer's executor, or why there is none.
 type AIOrders struct {
@@ -42,8 +42,11 @@ type AIOrders struct {
 	Manager string
 	Server  orders.HTTPServer
 	// Venue is the remote order manager's exchange when orders.yaml names it;
-	// empty: the shared chart's.
+	// empty: the manager's own (hosted) or the shared chart's.
 	Venue string
+	// hosted: the hosted server's, for a browser AI (claude.ai, ChatGPT):
+	// no computer of the user's is involved.
+	hosted bool
 	// done closes once the executor stopped (placing or standing by).
 	done chan struct{}
 }
@@ -1107,8 +1110,8 @@ func (a *AIOrders) proposeRemote(ctx context.Context, req mcp.CallToolRequest) *
 		if r.Proposal.Status == orders.StatusConfirmed {
 			fmt.Fprintf(&b, "\nProposal %s was confirmed without asking (the user's switch on kdraigo.com and auto_allowed on the order manager are both on): the order manager places it now. order_list shows the result.", r.Proposal.ID)
 		} else {
-			fmt.Fprintf(&b, "\nProposal %s, built by your order manager, waits for the user's yes on kdraigo.com/chart until %s UTC. Tell them to check the exact order there. The order manager places it, also while this computer is closed; order_list shows what happened.",
-				r.Proposal.ID, r.Proposal.ExpiresAt.UTC().Format("15:04"))
+			fmt.Fprintf(&b, "\nProposal %s, built by your order manager, waits for the user's yes on kdraigo.com/chart or in Telegram until %s UTC. Tell them to check the exact order there. The order manager places it, %s; order_list shows what happened.",
+				r.Proposal.ID, r.Proposal.ExpiresAt.UTC().Format("15:04"), a.away())
 		}
 		return toolText(b.String())
 	case orders.RequestRefused:
@@ -1132,6 +1135,9 @@ func (a *AIOrders) proposeRemote(ctx context.Context, req mcp.CallToolRequest) *
 // propose an action on what it holds.
 func (a *AIOrders) actRemote(ctx context.Context, kind string, req mcp.CallToolRequest) *mcp.CallToolResult {
 	venue, pair := a.Venue, strings.ToUpper(req.GetString("pair", ""))
+	if venue == "" && a.hosted {
+		venue = a.managerVenue(ctx)
+	}
 	if venue == "" || pair == "" {
 		cv, cp, err := a.Server.ChartMarket(ctx)
 		if err != nil {
@@ -1165,8 +1171,8 @@ func (a *AIOrders) actRemote(ctx context.Context, kind string, req mcp.CallToolR
 		if r.Proposal != nil && r.Proposal.Status == orders.StatusConfirmed {
 			fmt.Fprintf(&b, "\nProposal %s was confirmed without asking: the order manager does it now. order_list shows the result.", r.Proposal.ID)
 		} else if r.Proposal != nil {
-			fmt.Fprintf(&b, "\nProposal %s, built by your order manager, waits for the user's yes on kdraigo.com/chart or in Telegram until %s UTC. The order manager carries it out, also while this computer is closed; order_list shows what happened.",
-				r.Proposal.ID, r.Proposal.ExpiresAt.UTC().Format("15:04"))
+			fmt.Fprintf(&b, "\nProposal %s, built by your order manager, waits for the user's yes on kdraigo.com/chart or in Telegram until %s UTC. The order manager carries it out, %s; order_list shows what happened.",
+				r.Proposal.ID, r.Proposal.ExpiresAt.UTC().Format("15:04"), a.away())
 		}
 		return toolText(b.String())
 	case orders.RequestRefused:
@@ -1184,6 +1190,30 @@ func (a *AIOrders) actRemote(ctx context.Context, kind string, req mcp.CallToolR
 		return mcp.NewToolResultError("Your order manager did not answer within a minute (is it running?). Nothing was proposed.")
 	}
 	return toolText(fmt.Sprintf("Your order manager has not answered yet (request %s): order_list shows the proposal once it does.", r.ID))
+}
+
+// away is where the order manager acts from: its own server, whatever
+// happens to the computer or the chat.
+func (a *AIOrders) away() string {
+	if a.hosted {
+		return "on its own server, also once this chat is closed"
+	}
+	return "also while this computer is closed"
+}
+
+// managerVenue is the exchange of the manager this call names, or of the one
+// reporting now; empty when there is none to read.
+func (a *AIOrders) managerVenue(ctx context.Context) string {
+	list, err := a.Server.Managers(ctx)
+	if err != nil {
+		return ""
+	}
+	for _, m := range list {
+		if (a.Manager != "" && a.Manager != "active" && m.ID == a.Manager) || ((a.Manager == "" || a.Manager == "active") && m.Online) {
+			return m.Venue
+		}
+	}
+	return ""
 }
 
 // positionsRemote is order_positions with executor: remote: what the user's
@@ -1216,6 +1246,21 @@ func (a *AIOrders) positionsRemote(ctx context.Context, pair string) *mcp.CallTo
 		b.WriteString(" (OFFLINE: this is its last report)")
 	}
 	b.WriteString(".\n")
+	if m.Online {
+		switch {
+		case !m.ChecksOrigin:
+			b.WriteString("It runs a version that takes no orders from a browser AI (claude.ai, ChatGPT): order_manager v0.9.0 or later does, if its owner allows it.\n")
+		case len(m.AcceptsFrom) > 0:
+			from := strings.Join(m.AcceptsFrom, ", ")
+			browser := "no: its owner can add hosted to accept_proposals_from on its server"
+			for _, o := range m.AcceptsFrom {
+				if o == "hosted" {
+					browser = "yes"
+				}
+			}
+			fmt.Fprintf(&b, "Takes proposals from: %s. Orders from a browser AI (claude.ai, ChatGPT): %s.\n", from, browser)
+		}
+	}
 	s := m.State
 	if s == nil {
 		b.WriteString("It has not reported what it holds yet.\n")
