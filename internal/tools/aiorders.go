@@ -271,6 +271,7 @@ func RegisterOrders(s *server.MCPServer, d Deps) {
 	addOrderAction(s, a, srv, orders.KindMoveStop, "order_move_stop",
 		"Propose moving an open position's stop to a new price: below the price now for a long (above for a short), at least the user's minimum gap from it, "+
 			"before the liquidation. The new stop is placed before the old one goes, so the position is never without one. The user confirms it on kdraigo.com/chart or in Telegram.")
+	addOrderSetRules(s, a)
 }
 
 // paperWalletLocal is the local tools' paper_wallet: set, the order is on a
@@ -435,6 +436,15 @@ func actionTextOn(a orderplan.Action, paper bool) string {
 		}
 		fmt.Fprintf(&b, "SET the take-profit of the %s %s position on %s: %s → %s (now %s); if it fills %s. %s\n",
 			side, a.Symbol, a.Venue, from, num(a.Target), atTick(a.Mark, a.TickSize), ifFills(a.PnL), how)
+	case orderplan.ActRules:
+		what := "position"
+		if a.Resting {
+			what = "limit entry (not filled yet)"
+		}
+		fmt.Fprintf(&b, "CHANGE THE RULES of the %s %s %s on %s (entry %s, stop %s, now %s):\n  now: %s\n  after: %s\n"+
+			"The stop stays where it is: the order manager moves it, only tighter, when a rule's event comes (one that came already acts at once).\n",
+			side, a.Symbol, what, a.Venue, num(a.Entry), num(a.OldStop), atTick(a.Mark, a.TickSize),
+			rulesText(a.OldStopRules, a.OldTrail, a.OldConditions, a.Side), rulesText(a.StopRules, a.Trail, a.Conditions, a.Side))
 	}
 	passed := 0
 	for _, c := range a.Checks {
@@ -481,7 +491,7 @@ func (a *AIOrders) setupText() string {
 		}
 		fmt.Fprintf(&b, "Orders from your AI go to your order manager (%s), a program on a server of yours that holds the exchange key and your limits (executor: remote in %s). This computer holds no exchange key.\n", who, a.Path)
 		b.WriteString("order_propose sends a position drawing to it through kdraigo: it builds the exact order on its account's numbers and its limits, and the user confirms it on kdraigo.com/chart or in Telegram; it places it with its stop and target, also while this computer is closed.\n")
-		b.WriteString("Through it: order_propose (a position from a drawing), order_close, order_cancel, order_move_stop and order_move_target, each confirmed by the user; order_positions reads what it last reported (every 15 s). The user can also trade it by hand from the Chart page, where it is one of the wallets.\n")
+		b.WriteString("Through it: order_propose (a position from a drawing), order_close, order_cancel, order_move_stop, order_move_target and order_set_rules (an order's stop rules, trail and conditions), each confirmed by the user; order_positions reads what it last reported (every 15 s). The user can also trade it by hand from the Chart page, where it is one of the wallets.\n")
 		b.WriteString("A limit entry (entry_type limit) rests at the drawing's entry beside its stop, which is on the exchange from the start; on Binance the order manager places the target when it fills and cancels the entry if it has not filled in 24 hours (order_cancel takes it back sooner). An order manager older than v0.3.0 refuses limits on Binance.\n")
 		b.WriteString("With the user's ask, order_propose also takes partials (profit in parts before the drawing's target, with stop_to_entry) and conditions checked on closed bars: cancel a resting limit entry, or close the position at market, when a bar of a timeframe closes beyond a price, or cancel the entry at a time (an order manager from v0.6.0).\n")
 		b.WriteString("And stop_rules: move the stop when a target fills, the price reaches a level or +kR, or a bar closes beyond a level; to the entry, the entry + fees, a target or a price. The stop only ever tightens (an order manager from v0.7.0).\n")
@@ -1133,7 +1143,7 @@ func (a *AIOrders) proposeRemote(ctx context.Context, req mcp.CallToolRequest) *
 
 // actRemote asks the user's order manager (executor: remote) to build and
 // propose an action on what it holds.
-func (a *AIOrders) actRemote(ctx context.Context, kind string, req mcp.CallToolRequest) *mcp.CallToolResult {
+func (a *AIOrders) actRemote(ctx context.Context, kind string, req mcp.CallToolRequest, extra ...func(*orders.ActionPlanInput)) *mcp.CallToolResult {
 	venue, pair := a.Venue, strings.ToUpper(req.GetString("pair", ""))
 	if venue == "" && a.hosted {
 		venue = a.managerVenue(ctx)
@@ -1150,10 +1160,14 @@ func (a *AIOrders) actRemote(ctx context.Context, kind string, req mcp.CallToolR
 			pair = cp
 		}
 	}
-	r, err := a.Server.ProposeActionPlan(ctx, orders.ActionPlanInput{
+	in := orders.ActionPlanInput{
 		Kind: kind, Venue: venue, Pair: pair, OrderID: req.GetString("order_id", ""),
 		Stop: req.GetFloat("stop", 0), Target: req.GetFloat("target", 0), Manager: a.Manager,
-	})
+	}
+	for _, f := range extra {
+		f(&in)
+	}
+	r, err := a.Server.ProposeActionPlan(ctx, in)
 	if err != nil {
 		return toolErr(err)
 	}
@@ -1365,4 +1379,71 @@ func (a *AIOrders) positionsRemote(ctx context.Context, pair string) *mcp.CallTo
 			strings.ToUpper(r.Side), num(r.Qty), r.Symbol, num(r.Entry), r.EntryID, num(r.Stop), target, r.Expires.UTC().Format("2006-01-02 15:04"), conds)
 	}
 	return toolText(b.String())
+}
+
+// rulesSetHelp is order_set_rules' description (the local and hosted tools).
+const rulesSetHelp = "Propose changing the stop rules, trailing stop and conditions of an order the user's order manager follows (its open position, or its limit entry that has not filled), only when the user asks to add, change or remove them. " +
+	"Send the whole set the order should have: read order_positions first for what it has now; what you leave out is removed, and nothing at all removes them all. " +
+	"A rule kept the same keeps its state (one done stays done); a new one is checked against the position as it is now (it must move the stop tighter than where it rests now), and one whose event came already (after target 1, with target 1 filled) acts at once. " +
+	"The stop never loosens because of a change. The user confirms it on kdraigo.com/chart or in Telegram (5 minutes), with what the order has now and what it gets, and the order manager applies it. Not on a paper wallet."
+
+const rulesConditionsHelp = `The order's conditions, the whole set (up to 4): {"kind":"close_above"|"close_below","timeframe":"5m|15m|30m|1h|2h|4h|1d","price":…,"applies":"position"} closes the open position at market when a bar closes beyond the price (beside the exchange's stop, which stays); on a limit entry not filled yet also "applies":"entry" (cancels it), and {"kind":"time","at":"2026-12-01 10:00","applies":"entry"} cancels it at a time (UTC)`
+
+// readRulesSet reads order_set_rules' set and sets it on the request.
+func readRulesSet(req mcp.CallToolRequest) (func(*orders.ActionPlanInput), error) {
+	rules, err := readStopRules(req)
+	if err != nil {
+		return nil, err
+	}
+	trail, err := readTrail(req)
+	if err != nil {
+		return nil, err
+	}
+	conds, err := readConditions(req)
+	if err != nil {
+		return nil, err
+	}
+	return func(in *orders.ActionPlanInput) {
+		in.StopRules, in.Trail, in.Conditions = rules, trail, conds
+	}, nil
+}
+
+// addOrderSetRules is order_set_rules on the local server: through the
+// user's order manager only (it keeps the order's rules).
+func addOrderSetRules(s *server.MCPServer, a *AIOrders) {
+	add(s, mcp.NewTool("order_set_rules",
+		mcp.WithDescription(rulesSetHelp+" Needs the order manager (executor: remote)."),
+		mcp.WithString("pair", mcp.Description("The contract, e.g. BTCUSDT; empty is the shared chart's")),
+		mcp.WithArray("stop_rules", mcp.Description("The order's stop rules, the whole set. "+stopRulesHelp)),
+		mcp.WithObject("trail", mcp.Description("The order's trailing stop; leave it out to have none. "+trailHelp)),
+		mcp.WithArray("conditions", mcp.Description(rulesConditionsHelp)),
+		additive(false), local(),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		set, err := readRulesSet(req)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error() + ". Nothing was proposed."), nil
+		}
+		if !a.Remote {
+			return mcp.NewToolResultError("an order's rules are kept by the user's order manager (executor: remote), not by this computer: ask the user to set up their order manager. Nothing was proposed."), nil
+		}
+		return a.actRemote(ctx, orders.KindRules, req, set), nil
+	})
+}
+
+// rulesText is a set of stop rules, a trail and conditions in words.
+func rulesText(rules []orderplan.StopRule, tr *orderplan.Trail, conds []orderplan.Condition, side orderplan.Side) string {
+	var parts []string
+	for _, r := range rules {
+		parts = append(parts, r.Text())
+	}
+	if tr != nil {
+		parts = append(parts, tr.Text(side))
+	}
+	for _, c := range conds {
+		parts = append(parts, c.Text())
+	}
+	if len(parts) == 0 {
+		return "none"
+	}
+	return strings.Join(parts, "; ")
 }

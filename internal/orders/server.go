@@ -48,7 +48,7 @@ type Proposal struct {
 // IsAction: a close, cancel, move_stop or move_target.
 func (p *Proposal) IsAction() bool {
 	switch p.Kind {
-	case KindClose, KindCancel, KindMoveStop, KindMoveTarget:
+	case KindClose, KindCancel, KindMoveStop, KindMoveTarget, KindRules:
 		return true
 	}
 	return false
@@ -79,6 +79,9 @@ const (
 	KindCancel     = "cancel"
 	KindMoveStop   = "move_stop"
 	KindMoveTarget = "move_target"
+	// KindRules replaces the stop rules, trail and conditions of an order the
+	// user's order manager follows.
+	KindRules = "rules"
 )
 
 // Proposal states (research_service db.Proposal*).
@@ -312,7 +315,12 @@ type ActionPlanInput struct {
 	OrderID string  `json:"order_id,omitempty"`
 	Stop    float64 `json:"stop,omitempty"`
 	Target  float64 `json:"target,omitempty"`
-	Manager string  `json:"manager,omitempty"`
+	// rules: the followed order's new stop rules, trail and conditions (the
+	// whole set).
+	StopRules  []orderplan.StopRule  `json:"stop_rules,omitempty"`
+	Trail      *orderplan.Trail      `json:"trail,omitempty"`
+	Conditions []orderplan.Condition `json:"conditions,omitempty"`
+	Manager    string                `json:"manager,omitempty"`
 }
 
 // ProposeActionPlan sends the action to the order manager and returns its

@@ -98,6 +98,26 @@ func RegisterHostedOrders(s *server.MCPServer, d Deps) {
 	action(orders.KindMoveTarget, "order_move_target", "Propose setting an open position's take-profit, or moving the one it has, to a new price: above the price now for a long (below for a short), at least the minimum gap from it. The user confirms it on kdraigo.com/chart or in Telegram.")
 	action(orders.KindMoveStop, "order_move_stop", "Propose moving an open position's stop to a new price: below the price now for a long (above for a short), at least the minimum gap from it, before the liquidation. The new stop is placed before the old one goes. The user confirms it on kdraigo.com/chart or in Telegram.")
 
+	add(s, mcp.NewTool("order_set_rules",
+		mcp.WithDescription(rulesSetHelp+` With account "manager" only: the user's order manager builds it and applies it after their yes (only if its owner allows a browser AI on it).`),
+		mcp.WithString("account", mcp.Required(), mcp.Enum("manager"), mcp.Description(`"manager": the user's exchange account through their order manager (paper wallets have no rules)`)),
+		mcp.WithString("manager", mcp.Description(hostedManagerDesc)),
+		mcp.WithString("pair", mcp.Description("The contract, e.g. BTCUSDT; empty is the shared chart's")),
+		mcp.WithArray("stop_rules", mcp.Description("The order's stop rules, the whole set. "+stopRulesHelp)),
+		mcp.WithObject("trail", mcp.Description("The order's trailing stop; leave it out to have none. "+trailHelp)),
+		mcp.WithArray("conditions", mcp.Description(rulesConditionsHelp)),
+		additive(false),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if req.GetString("account", "") != "manager" {
+			return mcp.NewToolResultError(`account: "manager" (paper wallets have no stop rules, trails or conditions). Nothing was proposed.`), nil
+		}
+		set, err := readRulesSet(req)
+		if err != nil {
+			return mcp.NewToolResultError(err.Error() + ". Nothing was proposed."), nil
+		}
+		return a.forRequest(req).actRemote(ctx, orders.KindRules, req, set), nil
+	})
+
 	add(s, mcp.NewTool("order_positions",
 		mcp.WithDescription(`What is open on the account: "paper" (a paper wallet) or "manager" (the user's exchange account, as their order manager last reported it, and whether it takes orders from a browser AI). Each position (side, size, entry, the price now, P&L, its stop and target, the liquidation) and the resting entries with their ids. Read it before order_close, order_cancel or order_move_stop. Reads only.`),
 		mcp.WithString("account", mcp.Required(), mcp.Enum("paper", "manager"), mcp.Description(`Which account to read: "paper" or "manager"; read both when the user did not say`)),

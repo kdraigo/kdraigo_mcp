@@ -258,7 +258,7 @@ func TestOrders_RemoteSetupAndActions(t *testing.T) {
 	require.False(t, isErr, out)
 	assert.Contains(t, out, "go to your order manager (om-bots-1)")
 	assert.Contains(t, out, "This computer holds no exchange key")
-	assert.Contains(t, out, "order_close, order_cancel, order_move_stop and order_move_target")
+	assert.Contains(t, out, "order_close, order_cancel, order_move_stop, order_move_target and order_set_rules")
 	assert.Contains(t, out, "order_positions reads what it last reported")
 	assert.Contains(t, out, "places the target when it fills")
 
@@ -353,4 +353,40 @@ func TestOrders_HostedManager(t *testing.T) {
 	require.False(t, isErr, out)
 	assert.Contains(t, out, `Your order manager "bots-1" on binance_futures mainnet`)
 	assert.Contains(t, out, "Takes proposals from: local, hosted. Orders from a browser AI (claude.ai, ChatGPT): yes.")
+}
+
+// order_set_rules: the whole set goes to the order manager as a rules
+// action; its answer says what the order has now and what it gets.
+func TestOrders_RemoteSetRules(t *testing.T) {
+	var got map[string]any
+	rule := orderplan.StopRule{On: orderplan.OnTargetFill, Target: 1, To: orderplan.ToEntry}
+	plan := orderplan.RulesPlan{ID: "plan-r7", Side: orderplan.Short, Open: true, Qty: 1.1, Entry: 92.8, InitStop: 97.2, Stop: 97.2,
+		Targets: []orderplan.TargetLeg{{Price: 85, Fraction: 0.55}, {Price: 82.95, Fraction: 0.45}}}
+	built := orderplan.BuildRules("binance_futures", "AAVEUSDT", plan, orderplan.RulesChange{StopRules: []orderplan.StopRule{rule}},
+		orderplan.Market{TickSize: 0.01, StepSize: 0.1, MinQty: 0.1, MinNotional: 5, MaxLeverage: 20, Mark: 89.5}, orderplan.Limits{MinStopGap: 0.003})
+	require.True(t, built.OK, "%v", built.Checks)
+	s := remoteBackend(t, map[string]http.HandlerFunc{
+		"/research/api/v1/dev/orders/actions": recordBody(&got, http.StatusOK, map[string]any{"id": "rq-3", "executor": "om-bots-1", "status": "proposed",
+			"result":   map[string]any{"proposal": "p-3", "action": built},
+			"proposal": map[string]any{"id": "p-3", "kind": "rules", "status": "pending", "ticket": built, "executor": "om-bots-1", "expires_at": "2026-12-13T15:05:00Z"}}),
+		"/research/api/v1/dev/chart/view": jsonReply(map[string]any{"view": map[string]any{"venue": "binance_futures", "pair": "AAVEUSDT"}}),
+	})
+	out, isErr := call(t, s, "order_set_rules", map[string]any{"pair": "aaveusdt",
+		"stop_rules": []any{map[string]any{"on": "target", "target": 1, "to": "entry"}}})
+	require.False(t, isErr, out)
+	assert.Equal(t, "rules", got["kind"])
+	assert.Equal(t, "AAVEUSDT", got["pair"])
+	assert.Equal(t, []any{map[string]any{"on": "target", "target": 1.0, "to": "entry"}}, got["stop_rules"])
+	assert.Nil(t, got["trail"])
+	assert.Contains(t, out, "CHANGE THE RULES of the SHORT AAVEUSDT position on binance_futures")
+	assert.Contains(t, out, "now: none")
+	assert.Contains(t, out, "after: "+rule.Text())
+	assert.Contains(t, out, "built by your order manager, waits for the user's yes")
+
+	// A malformed set is refused here; nothing goes out.
+	got = nil
+	out, isErr = call(t, s, "order_set_rules", map[string]any{"pair": "AAVEUSDT", "stop_rules": []any{"after target 1"}})
+	assert.True(t, isErr, out)
+	assert.Contains(t, out, "Nothing was proposed")
+	assert.Nil(t, got)
 }
