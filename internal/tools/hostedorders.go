@@ -49,7 +49,7 @@ func RegisterHostedOrders(s *server.MCPServer, d Deps) {
 		mcp.WithNumber("risk", mcp.Description("USDT the user wants to risk on this one, below their limit; empty uses the limit")),
 		mcp.WithArray("partials", mcp.Description(`With account "manager" only. Take profit in parts, only when the user asked for it: up to 3 parts taken before the drawing's target, nearest first, each a price and the part of the position it takes; the drawing's target takes the rest. E.g. [{"price":0.9385,"fraction":0.5},{"price":0.945,"fraction":0.25}]`)),
 		mcp.WithBoolean("stop_to_entry", mcp.Description(`With account "manager" and partials: the order manager moves the stop to the entry once the first part is taken. Only when the user asked for it`)),
-		mcp.WithArray("conditions", mcp.Description(`With account "manager" only. Rules the order manager checks on closed bars, only when the user asked for them (up to 4): {"kind":"close_above"|"close_below","timeframe":"5m|15m|30m|1h|2h|4h|1d","price":…,"applies":"entry"|"position"} cancels a resting limit entry or closes the open position at market when a bar closes beyond the price; {"kind":"time","at":"2026-12-01 10:00","applies":"entry"} cancels a limit entry not filled by then (UTC)`)),
+		mcp.WithArray("conditions", mcp.Description(`With account "manager" only. `+conditionsHelp)),
 		mcp.WithArray("stop_rules", mcp.Description(`With account "manager" only. `+stopRulesHelp)),
 		mcp.WithObject("trail", mcp.Description(`With account "manager" only. `+trailHelp)),
 		additive(false),
@@ -76,7 +76,7 @@ func RegisterHostedOrders(s *server.MCPServer, d Deps) {
 		}
 		switch kind {
 		case orders.KindCancel:
-			opts = append(opts, mcp.WithString("order_id", mcp.Description("The resting entry's id (order_positions); empty when only one rests")))
+			opts = append(opts, mcp.WithString("order_id", mcp.Description(`The resting entry's id, or an armed order's "armed:…" id (order_positions); empty when only one rests`)))
 		case orders.KindMoveStop:
 			opts = append(opts, mcp.WithNumber("stop", mcp.Required(), mcp.Description("The new stop's price")))
 		case orders.KindMoveTarget:

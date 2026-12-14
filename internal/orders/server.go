@@ -413,6 +413,25 @@ type ManagerState struct {
 		Trail      *orderplan.Trail      `json:"trail"`
 		Expires    time.Time             `json:"expires"`
 	} `json:"resting"`
+	// Armed is the limit entries kept until a bar closes beyond a level
+	// (arm on close, order_manager v0.11.0 on): nothing of them is on the
+	// exchange yet. ID is what order_cancel names ("armed:<proposal>").
+	Armed []struct {
+		ID         string                `json:"id"`
+		Symbol     string                `json:"symbol"`
+		Side       string                `json:"side"`
+		Qty        float64               `json:"qty"`
+		Entry      float64               `json:"entry"`
+		Stop       float64               `json:"stop"`
+		Target     float64               `json:"target"`
+		Targets    []orderplan.TargetLeg `json:"targets"`
+		Arm        orderplan.Condition   `json:"arm"`
+		Until      time.Time             `json:"until"`
+		Conditions []orderplan.Condition `json:"conditions"`
+		StopRules  []orderplan.StopRule  `json:"stop_rules"`
+		Trail      *orderplan.Trail      `json:"trail"`
+		Triggered  string                `json:"triggered"`
+	} `json:"armed"`
 }
 
 // Managers lists the user's order managers.

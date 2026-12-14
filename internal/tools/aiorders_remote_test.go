@@ -390,3 +390,51 @@ func TestOrders_RemoteSetRules(t *testing.T) {
 	assert.Contains(t, out, "Nothing was proposed")
 	assert.Nil(t, got)
 }
+
+// Arm on close: the arm goes to the order manager as the AI wrote it, and
+// order_positions lists the armed order, nothing on the exchange, with the id
+// order_cancel takes.
+func TestOrders_RemoteArmed(t *testing.T) {
+	var got, cancel map[string]any
+	tk := paperTicket()
+	tk.Conditions = []orderplan.Condition{{Kind: orderplan.CloseBelow, Timeframe: "1d", Price: 660, Applies: orderplan.OnArm}}
+	s := remoteBackend(t, map[string]http.HandlerFunc{
+		orderPlans: recordBody(&got, http.StatusOK, map[string]any{"id": "rq-1", "executor": "om-bots-1", "status": "proposed",
+			"result":   map[string]any{"proposal": "p-1"},
+			"proposal": map[string]any{"id": "p-1", "kind": "open", "status": "pending", "ticket": tk, "executor": "om-bots-1", "expires_at": "2026-12-14T15:05:00Z"}}),
+		"/research/api/v1/dev/orders/actions": recordBody(&cancel, http.StatusOK, map[string]any{"id": "rq-2", "status": "proposed",
+			"result": map[string]any{"proposal": "p-2"}}),
+		"/research/api/v1/dev/chart/view": jsonReply(map[string]any{"view": map[string]any{"venue": "binance_futures", "pair": "ZECUSDT"}}),
+		"/research/api/v1/dev/orders/managers": jsonReply(map[string]any{"managers": []any{
+			map[string]any{"id": "om-bots-1", "name": "bots-1", "venue": "binance_futures", "network": "mainnet", "online": true},
+		}}),
+		"/research/api/v1/dev/orders/managers/om-bots-1": jsonReply(map[string]any{"id": "om-bots-1", "name": "bots-1", "venue": "binance_futures", "network": "mainnet", "online": true,
+			"state_at": "2026-12-14T16:00:00Z",
+			"state": map[string]any{"available": 257.88, "equity": 305.6, "positions": []any{}, "open_orders": []any{}, "armed": []any{
+				map[string]any{"id": "armed:p-1", "plan": "p-1", "symbol": "ZECUSDT", "side": "short", "qty": 0.1, "entry": 665, "stop": 715, "target": 570,
+					"arm":        map[string]any{"kind": "close_below", "timeframe": "1d", "price": 660, "applies": "arm"},
+					"until":      "2026-12-21T00:00:00Z",
+					"conditions": []any{map[string]any{"kind": "close_above", "timeframe": "4h", "price": 690, "applies": "entry"}}},
+			}}}),
+	})
+	out, isErr := call(t, s, "order_propose", map[string]any{"drawing_id": "ai_1", "entry_type": "limit", "conditions": []any{
+		map[string]any{"kind": "close_below", "timeframe": "1d", "price": 660, "applies": "arm"},
+		map[string]any{"kind": "time", "at": "2026-12-21 00:00", "applies": "arm"},
+	}})
+	require.False(t, isErr, out)
+	assert.Equal(t, []any{
+		map[string]any{"kind": "close_below", "timeframe": "1d", "price": 660.0, "applies": "arm"},
+		map[string]any{"kind": "time", "at": "2026-12-21T00:00:00Z", "applies": "arm"},
+	}, got["conditions"])
+	assert.Contains(t, out, "place the limit entry once a 1d bar closes below 660")
+
+	out, isErr = call(t, s, "order_positions", nil)
+	require.False(t, isErr, out)
+	assert.Contains(t, out, "- ARMED limit entry SHORT 0.1 ZECUSDT at 665, stop 715, target 570 (id armed:p-1): nothing on the exchange yet; "+
+		"it will place the limit entry once a 1d bar closes below 660 (waits until 2026-12-21 00:00 UTC). Once placed, it will cancel the entry if a 4h bar closes above 690.")
+
+	out, isErr = call(t, s, "order_cancel", map[string]any{"pair": "ZECUSDT", "order_id": "armed:p-1"})
+	require.False(t, isErr, out)
+	assert.Equal(t, "cancel", cancel["kind"])
+	assert.Equal(t, "armed:p-1", cancel["order_id"])
+}

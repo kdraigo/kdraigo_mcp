@@ -351,7 +351,7 @@ func addOrderAction(s *server.MCPServer, a *AIOrders, srv orders.HTTPServer, kin
 	}
 	switch kind {
 	case orders.KindCancel:
-		opts = append(opts, mcp.WithString("order_id", mcp.Description("The resting entry's id (order_positions); empty when only one rests")))
+		opts = append(opts, mcp.WithString("order_id", mcp.Description(`The resting entry's id, or an armed order's "armed:…" id (order_positions); empty when only one rests`)))
 	case orders.KindMoveStop:
 		opts = append(opts, mcp.WithNumber("stop", mcp.Required(), mcp.Description("The new stop's price")))
 	case orders.KindMoveTarget:
@@ -562,7 +562,7 @@ func addOrderPropose(s *server.MCPServer, a *AIOrders, srv orders.HTTPServer) {
 		mcp.WithNumber("risk", mcp.Description("USDT the user wants to risk on this one, below their limit; empty uses the limit")),
 		mcp.WithArray("partials", mcp.Description(`Take profit in parts, only when the user asked for it: up to 3 parts taken before the drawing's target, nearest first, each a price and the part of the position it takes; the drawing's target takes the rest. E.g. [{"price":0.9385,"fraction":0.5},{"price":0.945,"fraction":0.25}] takes half at 0.9385, a quarter at 0.945 and the rest at the target. Needs the order manager (executor: remote)`)),
 		mcp.WithBoolean("stop_to_entry", mcp.Description("With partials: the order manager moves the stop to the entry once the first part is taken (with the price back near the entry, it waits until there is room). Only when the user asked for it")),
-		mcp.WithArray("conditions", mcp.Description(`Rules the order manager checks on closed bars, only when the user asked for them (up to 4): {"kind":"close_above"|"close_below","timeframe":"5m|15m|30m|1h|2h|4h|1d","price":…,"applies":"entry"|"position"} cancels a resting limit entry ("entry") or closes the open position at market ("position", beside the exchange's stop, which stays) when a bar of that timeframe closes beyond the price; {"kind":"time","at":"2026-12-01 10:00","applies":"entry"} cancels a limit entry not filled by then (UTC; instead of 24 hours). E.g. a plan "off on a 4h close above 62,615" is {"kind":"close_above","timeframe":"4h","price":62615,"applies":"entry"}. Needs the order manager (executor: remote)`)),
+		mcp.WithArray("conditions", mcp.Description(conditionsHelp+" Needs the order manager (executor: remote)")),
 		mcp.WithArray("stop_rules", mcp.Description(stopRulesHelp)),
 		mcp.WithObject("trail", mcp.Description(trailHelp)),
 		mcp.WithString("paper_wallet", mcp.Description(paperWalletLocal)),
@@ -677,8 +677,8 @@ func readConditions(req mcp.CallToolRequest) ([]orderplan.Condition, error) {
 			c.At = t
 		}
 		switch {
-		case c.Applies != orderplan.OnEntry && c.Applies != orderplan.OnPosition:
-			return nil, fmt.Errorf(`conditions[%d].applies: "entry" (cancel the resting entry) or "position" (close the position)`, i)
+		case c.Applies != orderplan.OnEntry && c.Applies != orderplan.OnPosition && c.Applies != orderplan.OnArm:
+			return nil, fmt.Errorf(`conditions[%d].applies: "entry" (cancel the resting entry), "position" (close the position) or "arm" (place the limit only once a bar closes beyond the price)`, i)
 		case c.Kind == orderplan.AtTime && c.At.IsZero():
 			return nil, fmt.Errorf(`conditions[%d]: a time condition needs "at"`, i)
 		case (c.Kind == orderplan.CloseAbove || c.Kind == orderplan.CloseBelow) && (c.Timeframe == "" || c.Price <= 0):
@@ -690,6 +690,16 @@ func readConditions(req mcp.CallToolRequest) ([]orderplan.Condition, error) {
 	}
 	return out, nil
 }
+
+// conditionsHelp is order_propose's conditions, explained (local and hosted).
+const conditionsHelp = `Rules the order manager checks on closed bars, only when the user asked for them (up to 4): ` +
+	`{"kind":"close_above"|"close_below","timeframe":"5m|15m|30m|1h|2h|4h|1d","price":…,"applies":"entry"|"position"} cancels a resting limit entry ("entry") or closes the open position at market ("position", beside the exchange's stop, which stays) when a bar of that timeframe closes beyond the price; ` +
+	`{"kind":"time","at":"2026-12-01 10:00","applies":"entry"} cancels a limit entry not filled by then (UTC; instead of 24 hours). ` +
+	`E.g. a plan "off on a 4h close above 62,615" is {"kind":"close_above","timeframe":"4h","price":62615,"applies":"entry"}. ` +
+	`Arm on close, for a limit entry, when the user wants the order to wait for a bar's close (e.g. while they sleep): {"kind":"close_below","timeframe":"1d","price":660,"applies":"arm"} keeps the confirmed order with NOTHING on the exchange until a bar of that timeframe closes beyond the price; then the order manager checks it again (the user's limits, the account, the limit resting) and places the limit with its stop. ` +
+	`A short arms on a close below a level with its limit at or above it, a long on a close above with its limit at or below it (the limit waits for the retest); one arm per order. ` +
+	`{"kind":"time","at":"2026-12-21 00:00","applies":"arm"} ends the wait unplaced (at most 7 days, the default). Once placed, the limit rests 24 hours (no "entry" time with an arm); "entry" and "position" closes count from then. ` +
+	`The size is fixed when the user confirms; order_positions lists it as ARMED with an id order_cancel takes.`
 
 // stopRulesHelp is order_propose's stop_rules, explained.
 const stopRulesHelp = `Move the stop on events, only when the user asked for it (up to 4; the order manager does it, and the stop only ever tightens): ` +
@@ -980,6 +990,10 @@ func resultLine(raw json.RawMessage) string {
 		Error       string                  `json:"error"`
 		Unprotected bool                    `json:"unprotected"`
 		Paper       bool                    `json:"paper"`
+		Armed       *struct {
+			When  string    `json:"when"`
+			Until time.Time `json:"until"`
+		} `json:"armed"`
 	}
 	if json.Unmarshal(raw, &r) != nil {
 		return ""
@@ -987,6 +1001,10 @@ func resultLine(raw json.RawMessage) string {
 	var parts []string
 	if r.Unprotected {
 		parts = append(parts, "POSITION OPEN WITHOUT A STOP")
+	}
+	if r.Armed != nil {
+		parts = append(parts, fmt.Sprintf("ARMED, nothing on the exchange yet: the order manager will %s (waits until %s UTC; order_positions shows it)",
+			r.Armed.When, r.Armed.Until.UTC().Format("2006-01-02 15:04")))
 	}
 	if r.Result != nil {
 		if r.Result.Filled > 0 {
@@ -1377,6 +1395,38 @@ func (a *AIOrders) positionsRemote(ctx context.Context, pair string) *mcp.CallTo
 		}
 		fmt.Fprintf(&b, "- limit entry %s %s %s at %s (id %s), its stop %s on the exchange already%s; cancelled at %s UTC if unfilled.%s\n",
 			strings.ToUpper(r.Side), num(r.Qty), r.Symbol, num(r.Entry), r.EntryID, num(r.Stop), target, r.Expires.UTC().Format("2006-01-02 15:04"), conds)
+	}
+	for _, r := range s.Armed {
+		if pair != "" && r.Symbol != pair {
+			continue
+		}
+		target := ""
+		switch {
+		case len(r.Targets) > 1:
+			prices := make([]string, len(r.Targets))
+			for i, l := range r.Targets {
+				prices[i] = num(l.Price)
+			}
+			target = ", targets " + strings.Join(prices, ", ")
+		case r.Target > 0:
+			target = ", target " + num(r.Target)
+		}
+		more := ""
+		for _, c := range r.Conditions {
+			more += " Once placed, it will " + c.Text() + "."
+		}
+		if len(r.StopRules) > 0 {
+			more += " Once filled, stop rules: " + stopRulesText(r.StopRules, nil) + "."
+		}
+		if r.Trail != nil {
+			more += " Once filled: " + r.Trail.Text(orderplan.Side(strings.ToLower(r.Side))) + "."
+		}
+		state := fmt.Sprintf("it will %s (waits until %s UTC)", r.Arm.Text(), r.Until.UTC().Format("2006-01-02 15:04"))
+		if r.Triggered != "" {
+			state = "its bar closed (" + r.Triggered + "): being placed now"
+		}
+		fmt.Fprintf(&b, "- ARMED limit entry %s %s %s at %s, stop %s%s (id %s): nothing on the exchange yet; %s.%s\n",
+			strings.ToUpper(r.Side), num(r.Qty), r.Symbol, num(r.Entry), num(r.Stop), target, r.ID, state, more)
 	}
 	return toolText(b.String())
 }
