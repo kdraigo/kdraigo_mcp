@@ -82,10 +82,33 @@ func TestNoKeyGatesEveryToolButTheDocs(t *testing.T) {
 func TestLoadKeyReasons(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	t.Setenv("KDRAIGO_CONFIG", path)
+	t.Setenv("KDRAIGO_KEY_ID", "")
+	t.Setenv("KDRAIGO_PRIVATE_KEY", "")
 	write := func(s string) { require.NoError(t, os.WriteFile(path, []byte(s), 0o600)) }
+	_, priv, err := ed25519.GenerateKey(nil)
+	require.NoError(t, err)
+	goodKey := hex.EncodeToString(priv)
+	const keyID = "00000000-0000-0000-0000-000000000000"
 
 	_, _, why := loadKey()
-	assert.Equal(t, "no config file at "+path, why)
+	assert.Equal(t, "no config file at "+path+" and no KDRAIGO_KEY_ID / KDRAIGO_PRIVATE_KEY in the environment", why)
+
+	// No file: the key from the environment (a container's way).
+	t.Setenv("KDRAIGO_KEY_ID", keyID)
+	_, _, why = loadKey()
+	assert.Equal(t, "both KDRAIGO_KEY_ID and KDRAIGO_PRIVATE_KEY are required; only one is set", why)
+	t.Setenv("KDRAIGO_PRIVATE_KEY", "zz"+goodKey[2:])
+	_, signer, why := loadKey()
+	assert.Nil(t, signer)
+	assert.Equal(t, "KDRAIGO_PRIVATE_KEY is not a valid Ed25519 key (it is the 128-character hex key shown once when the API key was created)", why)
+	t.Setenv("KDRAIGO_PRIVATE_KEY", goodKey)
+	cfg, signer, why := loadKey()
+	assert.Empty(t, why)
+	require.NotNil(t, signer)
+	assert.Equal(t, "the KDRAIGO_KEY_ID and KDRAIGO_PRIVATE_KEY environment variables", cfg.Source)
+	assert.Equal(t, "https://api.kdraigo.com", cfg.BacktesterEndpoint)
+
+	// A file wins over the environment, even a broken one.
 
 	write("auth: [\n")
 	_, _, why = loadKey()
@@ -101,18 +124,16 @@ func TestLoadKeyReasons(t *testing.T) {
 	assert.Equal(t, path+": auth.key_id and auth.private_key are required", why)
 
 	bad := "zz" + strings.Repeat("ab", 63)
-	write("auth:\n  key_id: 00000000-0000-0000-0000-000000000000\n  private_key: " + bad + "\n")
-	_, signer, why := loadKey()
+	write("auth:\n  key_id: " + keyID + "\n  private_key: " + bad + "\n")
+	_, signer, why = loadKey()
 	assert.Nil(t, signer)
-	assert.Contains(t, why, "is not a valid Ed25519 key")
-	assert.NotContains(t, why, "zz")
+	assert.Equal(t, "the private_key in "+path+" is not a valid Ed25519 key (it is the 128-character hex key shown once when the API key was created)", why)
 	assert.NotContains(t, why, bad)
 
-	_, priv, err := ed25519.GenerateKey(nil)
-	require.NoError(t, err)
-	write("auth:\n  key_id: 00000000-0000-0000-0000-000000000000\n  private_key: " + hex.EncodeToString(priv) + "\n")
-	cfg, signer, why := loadKey()
+	write("auth:\n  key_id: " + keyID + "\n  private_key: " + goodKey + "\n")
+	cfg, signer, why = loadKey()
 	assert.Empty(t, why)
 	require.NotNil(t, signer)
+	assert.Equal(t, path, cfg.Source)
 	assert.Equal(t, "https://kdraigo.com", cfg.Endpoint)
 }

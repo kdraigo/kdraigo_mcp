@@ -1,0 +1,20 @@
+# The local MCP server over stdio, in a container: for MCP catalogs that run
+# servers this way (Docker's MCP catalog, Glama) and for `docker run -i`.
+# The key comes from KDRAIGO_KEY_ID and KDRAIGO_PRIVATE_KEY (or a config file
+# mounted at /home/nonroot/.kdraigo/config.yaml); without one the server still
+# starts and lists its tools, and only the documentation tools answer.
+# The hosted server is ./Dockerfile.
+FROM golang:1.25.9-alpine AS build
+WORKDIR /src
+ENV GOTOOLCHAIN=local CGO_ENABLED=0
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+ARG VERSION=dev
+RUN go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /kdraigo-mcp ./cmd/kdraigo-mcp
+
+# Static, no shell, CA certificates for the platform's https API, nobody.
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=build /kdraigo-mcp /kdraigo-mcp
+USER nonroot:nonroot
+ENTRYPOINT ["/kdraigo-mcp"]

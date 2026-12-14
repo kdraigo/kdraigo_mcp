@@ -31,8 +31,11 @@ func loadKey() (cfg *config.Config, signer *auth.Signer, noKey string) {
 	signer, err = auth.NewSigner(cfg.Auth.KeyID, cfg.Auth.PrivateKey)
 	if err != nil {
 		// The signer's own error can quote a character of the key.
-		path, _ := config.Path()
-		return nil, nil, "the private_key in " + path + " is not a valid Ed25519 key (it is the 128-character hex key shown once when the API key was created)"
+		where := "the private_key in " + cfg.Source
+		if cfg.Source == config.EnvSource {
+			where = "KDRAIGO_PRIVATE_KEY"
+		}
+		return nil, nil, where + " is not a valid Ed25519 key (it is the 128-character hex key shown once when the API key was created)"
 	}
 	return cfg, signer, ""
 }
@@ -40,8 +43,8 @@ func loadKey() (cfg *config.Config, signer *auth.Signer, noKey string) {
 // setupMessage is what every tool but the documentation answers without a key.
 func setupMessage(noKey string) string {
 	return "kdraigo is not set up on this computer: " + noKey + ". " +
-		"Create an API key at https://kdraigo.com/account/api-keys, put its key_id and private_key in ~/.kdraigo/config.yaml " +
-		"(https://github.com/kdraigo/kdraigo_mcp#configure), then restart this MCP server. " +
+		"Create an API key at https://kdraigo.com/account/api-keys and put its key_id and private_key in ~/.kdraigo/config.yaml " +
+		"(https://github.com/kdraigo/kdraigo_mcp#configure), or set KDRAIGO_KEY_ID and KDRAIGO_PRIVATE_KEY in this server's environment; then restart this MCP server. " +
 		"Or connect the AI app to the hosted server https://mcp.kdraigo.com/mcp instead: it signs in on kdraigo.com and needs no key. " +
 		"Until then only get_guide, get_sdk_docs and get_indicator_docs work."
 }

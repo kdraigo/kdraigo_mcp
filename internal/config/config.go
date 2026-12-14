@@ -20,12 +20,19 @@ const (
 // Why Load found no usable key. Their messages name the file and never quote
 // its contents: they can reach the user's AI (the local server without a key).
 var (
-	ErrNoFile     = errors.New("no config file")
-	ErrBadYAML    = errors.New("not valid YAML")
-	ErrIncomplete = errors.New("auth.key_id and auth.private_key are required")
+	ErrNoFile        = errors.New("no config file")
+	ErrBadYAML       = errors.New("not valid YAML")
+	ErrIncomplete    = errors.New("auth.key_id and auth.private_key are required")
+	ErrIncompleteEnv = errors.New("both KDRAIGO_KEY_ID and KDRAIGO_PRIVATE_KEY are required; only one is set")
 )
 
+// EnvSource is Config.Source for a key from the environment.
+const EnvSource = "the KDRAIGO_KEY_ID and KDRAIGO_PRIVATE_KEY environment variables"
+
 type Config struct {
+	// Source is where the key came from: the config file's path, or EnvSource.
+	Source string `yaml:"-"`
+
 	Auth AuthConfig `yaml:"auth"`
 	// Endpoint is the gateway base for data/analytics/frontend-api services.
 	Endpoint string `yaml:"endpoint"`
@@ -52,6 +59,10 @@ func Path() (string, error) {
 	return filepath.Join(home, ".kdraigo", "config.yaml"), nil
 }
 
+// Load reads the config file; without one, the key from KDRAIGO_KEY_ID and
+// KDRAIGO_PRIVATE_KEY (how a container is given it, as in Docker's MCP
+// catalog). The file wins when both exist, so a shell that exports a
+// strategy's key never changes which key this server uses.
 func Load() (*Config, error) {
 	path, err := Path()
 	if err != nil {
@@ -60,7 +71,7 @@ func Load() (*Config, error) {
 
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("%w at %s", ErrNoFile, path)
+		return fromEnv(path)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
@@ -82,5 +93,23 @@ func Load() (*Config, error) {
 	if cfg.BacktesterEndpoint == "" {
 		cfg.BacktesterEndpoint = DefaultBacktesterEndpoint
 	}
+	cfg.Source = path
 	return cfg, nil
+}
+
+// fromEnv is the key from the environment, when there is no config file at path.
+func fromEnv(path string) (*Config, error) {
+	id, key := os.Getenv("KDRAIGO_KEY_ID"), os.Getenv("KDRAIGO_PRIVATE_KEY")
+	switch {
+	case id == "" && key == "":
+		return nil, fmt.Errorf("%w at %s and no KDRAIGO_KEY_ID / KDRAIGO_PRIVATE_KEY in the environment", ErrNoFile, path)
+	case id == "" || key == "":
+		return nil, ErrIncompleteEnv
+	}
+	return &Config{
+		Source:             EnvSource,
+		Auth:               AuthConfig{KeyID: id, PrivateKey: key},
+		Endpoint:           DefaultEndpoint,
+		BacktesterEndpoint: DefaultBacktesterEndpoint,
+	}, nil
 }

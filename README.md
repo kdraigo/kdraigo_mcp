@@ -46,7 +46,31 @@ endpoint: "https://kdraigo.com"   # optional; this is the default
 
 Override the config path with `KDRAIGO_CONFIG` if you need a non-default location.
 
-Without this file, or with a key that isn't valid, the server still starts and lists its tools: `get_guide`, `get_sdk_docs` and `get_indicator_docs` work, and every other tool answers with how to set a key up (nothing reaches kdraigo.com until it is).
+Without the file, the key can come from the environment instead: `KDRAIGO_KEY_ID` and `KDRAIGO_PRIVATE_KEY` (the same names strategies use). The file wins when both exist.
+
+Without either, or with a key that isn't valid, the server still starts and lists its tools: `get_guide`, `get_sdk_docs` and `get_indicator_docs` work, and every other tool answers with how to set a key up (nothing reaches kdraigo.com until it is).
+
+### In a container
+
+`Dockerfile.stdio` builds the same server for `docker run -i` (the repository's `Dockerfile` is the hosted server):
+
+```bash
+docker build -f Dockerfile.stdio -t kdraigo-mcp-stdio .
+```
+
+```json
+{
+  "mcpServers": {
+    "kdraigo": {
+      "command": "docker",
+      "args": ["run", "-i", "--rm", "-e", "KDRAIGO_KEY_ID", "-e", "KDRAIGO_PRIVATE_KEY", "kdraigo-mcp-stdio"],
+      "env": { "KDRAIGO_KEY_ID": "<key id>", "KDRAIGO_PRIVATE_KEY": "<private key hex>" }
+    }
+  }
+}
+```
+
+In a container, tools that write files (`scaffold_strategy`, `vault_pull`) write inside the container, and orders from your AI on your exchange account (`~/.kdraigo/orders.yaml`) are not set up: use the installed binary for those, or the cloud workspace and paper wallets.
 
 ## Wire into Claude Code
 
