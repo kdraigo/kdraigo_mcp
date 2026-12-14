@@ -2,8 +2,8 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "com.kdraigo/mcp",
   "title": "kdraigo",
-  "description": "Your AI writes Go trading strategies; kdraigo backtests them on one-minute Binance and Bybit data.",
-  "version": "1.36.2",
+  "description": "Research, backtest and run trading strategies with your own AI: labs, validation, charts, alerts.",
+  "version": "1.50.0",
   "websiteUrl": "https://kdraigo.com",
   "repository": {
     "url": "https://github.com/kdraigo/kdraigo_mcp",

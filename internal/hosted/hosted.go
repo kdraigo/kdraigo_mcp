@@ -53,6 +53,9 @@ type Config struct {
 	// Limits bound each account's tool calls (DefaultLimits unless
 	// KDRAIGO_MCP_CALLS_PER_MINUTE / KDRAIGO_MCP_LONG_CALLS say otherwise).
 	Limits Limits
+	// Card is the server card (ServerCard), served at CardPath without
+	// sign-in; empty, it isn't served.
+	Card []byte
 }
 
 // ConfigFromEnv reads the KDRAIGO_MCP_* variables.
@@ -402,6 +405,9 @@ func Handler(cfg Config, mcp http.Handler, intro *Introspector, keys *Keyring, l
 	mux.HandleFunc("GET /.well-known/oauth-protected-resource", meta)
 	if u, err := url.Parse(cfg.Resource); err == nil && strings.Trim(u.Path, "/") != "" {
 		mux.HandleFunc("GET /.well-known/oauth-protected-resource"+strings.TrimSuffix(u.Path, "/"), meta)
+	}
+	if len(cfg.Card) > 0 {
+		mux.HandleFunc("GET "+CardPath, serveCard(cfg.Card))
 	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 

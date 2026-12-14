@@ -1,6 +1,13 @@
 # kdraigo_mcp
 
-Model Context Protocol server for the [kdraigo](https://kdraigo.com) algorithmic trading platform. Drop one binary into your `mcpServers` config and Claude Code (or any MCP client) can scaffold strategies, run backtests, fetch analytics, and iterate end-to-end against the kdraigo backend.
+Model Context Protocol server for [kdraigo](https://kdraigo.com): research, backtest and run trading strategies with your own AI. With over 100 tools, Claude, ChatGPT, Gemini or any MCP client can work as your research assistant:
+
+- **Research:** keep research labs (a brief, notes, experiments with their verdicts, handoffs between sessions), and search a library of published results before spending a run.
+- **Build and backtest:** write Go strategies on the kdraigo SDK and run them in a cloud workspace or locally, on one-minute data with fees and funding; read reports, trades and breakdowns.
+- **Validate:** Monte Carlo, walk-forward, significance, cost stress and an overfitting report, so a lucky result isn't mistaken for an edge.
+- **Read the market:** candles, order flow, positioning and funding; share your kdraigo chart with the AI, which reads the exact bars and draws zones and trade plans on it.
+- **Chart scripts and alerts:** indicators written in kdscript, checked on your pair, with alerts sent to Telegram; dashboards built from widgets.
+- **Orders with your say-so:** paper or real-money orders proposed by the AI wait for your confirmation; live bots are read-only.
 
 Two ways to use it:
 

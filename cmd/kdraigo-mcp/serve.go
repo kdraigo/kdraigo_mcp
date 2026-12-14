@@ -44,6 +44,10 @@ func serve(args []string) error {
 	s := server.NewMCPServer("kdraigo", resolveVersion(), server.WithInstructions(tools.Instructions(true)),
 		server.WithToolHandlerMiddleware(limiter.Middleware), serverIcons())
 	tools.RegisterHosted(s, tools.Deps{HTTP: httpClient, Version: resolveVersion()})
+	// The card lists the tools for directories, which can't sign in.
+	if cfg.Card, err = hosted.ServerCard(s, resolveVersion(), tools.Instructions(true)); err != nil {
+		return err
+	}
 	// Stateless: each request stands alone and is authorized on its own; no
 	// session outlives its request.
 	mcpHandler := server.NewStreamableHTTPServer(s, server.WithStateLess(true))
