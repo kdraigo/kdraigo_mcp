@@ -9,7 +9,6 @@ import (
 
 	"github.com/mark3labs/mcp-go/server"
 
-	"github.com/kdraigo/kdraigo_mcp/internal/auth"
 	"github.com/kdraigo/kdraigo_mcp/internal/client"
 	"github.com/kdraigo/kdraigo_mcp/internal/config"
 	"github.com/kdraigo/kdraigo_mcp/internal/tools"
@@ -63,30 +62,30 @@ func main() {
 		}
 	}
 
-	cfg, err := config.Load()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "config:", err)
-		os.Exit(1)
+	// Without a usable key the server still starts, with only the docs
+	// answering (nokey.go); the executor below never starts then.
+	cfg, signer, noKey := loadKey()
+	var httpClient *client.HTTP
+	if noKey != "" {
+		fmt.Fprintln(os.Stderr, "kdraigo-mcp: no usable key ("+noKey+"); only the documentation tools work")
+		httpClient = client.NewHTTP(config.DefaultEndpoint, config.DefaultBacktesterEndpoint, nil)
+	} else {
+		httpClient = client.NewHTTP(cfg.Endpoint, cfg.BacktesterEndpoint, signer)
 	}
-	signer, err := auth.NewSigner(cfg.Auth.KeyID, cfg.Auth.PrivateKey)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "signer:", err)
-		os.Exit(1)
-	}
-	httpClient := client.NewHTTP(cfg.Endpoint, cfg.BacktesterEndpoint, signer)
 	deps := tools.Deps{HTTP: httpClient, Version: resolveVersion()}
 	// Orders from the user's AI: the executor runs while this process does,
 	// when ~/.kdraigo/orders.yaml is complete. Its log goes to stderr: stdout
 	// is the MCP protocol's.
 	ordersCtx, stopOrders := context.WithCancel(context.Background())
-	deps.Orders = tools.StartAIOrders(ordersCtx, httpClient,
-		tools.Telemetry{URL: cfg.BacktesterEndpoint, KeyID: cfg.Auth.KeyID, PrivateKey: cfg.Auth.PrivateKey},
-		func(format string, a ...any) { fmt.Fprintf(os.Stderr, format+"\n", a...) })
+	if noKey == "" {
+		deps.Orders = tools.StartAIOrders(ordersCtx, httpClient,
+			tools.Telemetry{URL: cfg.BacktesterEndpoint, KeyID: cfg.Auth.KeyID, PrivateKey: cfg.Auth.PrivateKey},
+			func(format string, a ...any) { fmt.Fprintf(os.Stderr, format+"\n", a...) })
+	}
 
-	s := server.NewMCPServer("kdraigo", resolveVersion(), server.WithInstructions(tools.Instructions(false)), serverIcons())
-	tools.Register(s, deps)
+	s := newLocalServer(deps, noKey)
 
-	err = server.ServeStdio(s)
+	err := server.ServeStdio(s)
 	// The executor hands over to another kdraigo-mcp on this computer, or
 	// the AI orders' live-console session says it stopped: that report is
 	// sent in the background, so give it a moment before the process ends.
@@ -116,7 +115,10 @@ Usage:
   kdraigo-mcp help             Show this help.
 
 Configuration:
-  Reads ~/.kdraigo/config.yaml (override with KDRAIGO_CONFIG env var). Required:
+  Reads ~/.kdraigo/config.yaml (override with KDRAIGO_CONFIG env var). Without
+  it (or with a key that isn't valid) the server still starts, but only
+  get_guide, get_sdk_docs and get_indicator_docs work; every other tool says
+  how to set a key up. With a key:
     auth:
       key_id: <uuid>
       private_key: <ed25519-hex>

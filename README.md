@@ -46,6 +46,8 @@ endpoint: "https://kdraigo.com"   # optional; this is the default
 
 Override the config path with `KDRAIGO_CONFIG` if you need a non-default location.
 
+Without this file, or with a key that isn't valid, the server still starts and lists its tools: `get_guide`, `get_sdk_docs` and `get_indicator_docs` work, and every other tool answers with how to set a key up (nothing reaches kdraigo.com until it is).
+
 ## Wire into Claude Code
 
 ```bash

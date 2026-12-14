@@ -1,7 +1,9 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -9,8 +11,18 @@ import (
 )
 
 const (
-	defaultEndpoint           = "https://kdraigo.com"
-	defaultBacktesterEndpoint = "https://api.kdraigo.com"
+	// DefaultEndpoint and DefaultBacktesterEndpoint are the platform's
+	// addresses when config.yaml names none.
+	DefaultEndpoint           = "https://kdraigo.com"
+	DefaultBacktesterEndpoint = "https://api.kdraigo.com"
+)
+
+// Why Load found no usable key. Their messages name the file and never quote
+// its contents: they can reach the user's AI (the local server without a key).
+var (
+	ErrNoFile     = errors.New("no config file")
+	ErrBadYAML    = errors.New("not valid YAML")
+	ErrIncomplete = errors.New("auth.key_id and auth.private_key are required")
 )
 
 type Config struct {
@@ -28,34 +40,47 @@ type AuthConfig struct {
 	PrivateKey string `yaml:"private_key"`
 }
 
+// Path is the config file: KDRAIGO_CONFIG, else ~/.kdraigo/config.yaml.
+func Path() (string, error) {
+	if path := os.Getenv("KDRAIGO_CONFIG"); path != "" {
+		return path, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("resolve home dir: %w", err)
+	}
+	return filepath.Join(home, ".kdraigo", "config.yaml"), nil
+}
+
 func Load() (*Config, error) {
-	path := os.Getenv("KDRAIGO_CONFIG")
-	if path == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil, fmt.Errorf("resolve home dir: %w", err)
-		}
-		path = filepath.Join(home, ".kdraigo", "config.yaml")
+	path, err := Path()
+	if err != nil {
+		return nil, err
 	}
 
 	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%w at %s", ErrNoFile, path)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 
-	cfg := &Config{Endpoint: defaultEndpoint, BacktesterEndpoint: defaultBacktesterEndpoint}
+	cfg := &Config{Endpoint: DefaultEndpoint, BacktesterEndpoint: DefaultBacktesterEndpoint}
+	// yaml's own error can quote a value from the file (the key, when it sits
+	// in the wrong place), so it is not passed on.
 	if err := yaml.Unmarshal(data, cfg); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", path, err)
+		return nil, fmt.Errorf("%s is %w", path, ErrBadYAML)
 	}
 
 	if cfg.Auth.KeyID == "" || cfg.Auth.PrivateKey == "" {
-		return nil, fmt.Errorf("%s: auth.key_id and auth.private_key are required", path)
+		return nil, fmt.Errorf("%s: %w", path, ErrIncomplete)
 	}
 	if cfg.Endpoint == "" {
-		cfg.Endpoint = defaultEndpoint
+		cfg.Endpoint = DefaultEndpoint
 	}
 	if cfg.BacktesterEndpoint == "" {
-		cfg.BacktesterEndpoint = defaultBacktesterEndpoint
+		cfg.BacktesterEndpoint = DefaultBacktesterEndpoint
 	}
 	return cfg, nil
 }
