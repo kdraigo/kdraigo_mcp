@@ -481,6 +481,17 @@ func TestChartView_TimeframesHidingLayout(t *testing.T) {
 	assert.NotContains(t, out, "That is many")
 	assert.NotContains(t, out, "hard to read")
 	assert.NotContains(t, out, "own colours")
+
+	// A tab in the background with a view it has not drawn: no layout, and why (bug #117).
+	delete(view, "layout")
+	view["layout_waits"] = true
+	view["visible"] = false
+	out, _ = call(t, s, "chart_view", nil)
+	assert.Contains(t, out, "Where your drawings sit on the user's screen is not known yet: their Chart tab is in the background")
+	assert.NotContains(t, out, "On the user's screen:")
+	view["visible"] = true
+	out, _ = call(t, s, "chart_view", nil)
+	assert.Contains(t, out, "the chart is still drawing the view it was just given")
 }
 
 // chart_draw sets the group on each drawing without one and says where each

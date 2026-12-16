@@ -178,6 +178,10 @@ type (
 			HiddenGroups   []string      `json:"hidden_groups"`
 			AILookOverride bool          `json:"ai_look_override"`
 			Layout         *chartLayout  `json:"layout"`
+			// LayoutWaits (page level 6): the screen has not caught up with
+			// the view (a tab in the background draws nothing), so the page
+			// left the layout out.
+			LayoutWaits bool `json:"layout_waits"`
 		} `json:"view"`
 		Live           bool           `json:"live"`
 		AgeSeconds     int            `json:"age_seconds"`
@@ -387,6 +391,16 @@ func shownOn(dr chartDrawing) string {
 		return dr.Timeframe + " only"
 	}
 	return dr.ShowOn
+}
+
+// layoutWaitsNote says why there is no layout: the page has not drawn the
+// view yet (bug #117). A tab in the background draws nothing, so what it would
+// report is the screen before the range or the timeframe it was given.
+func layoutWaitsNote(inFront bool) string {
+	if inFront {
+		return "Where your drawings sit on the user's screen is not in this answer: the chart is still drawing the view it was just given (or loading its bars). Call chart_view again in a moment."
+	}
+	return "Where your drawings sit on the user's screen is not known yet: their Chart tab is in the background and has not drawn the view it was given (a tab in the background draws nothing). The range above is the one it shows next. The layout comes once the user brings the tab to the front: ask them to, then call chart_view again before judging how your drawings read."
 }
 
 // layoutMaxOnScreen is about how many drawings a chart holds and stays readable.
@@ -682,6 +696,9 @@ func addChartView(s *server.MCPServer, d Deps) {
 			if l := v.Layout; l != nil {
 				doc.Blank()
 				layoutReport(doc, l, read.Drawings)
+			} else if v.LayoutWaits {
+				doc.Blank()
+				doc.Line("%s", layoutWaitsNote(read.Live && v.Visible))
 			}
 		}
 		doc.Blank()
