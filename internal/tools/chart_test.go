@@ -438,6 +438,7 @@ func TestChartView_TimeframesHidingLayout(t *testing.T) {
 		map[string]any{"id": "ai_z", "box": []any{10, 200, 400, 260}, "label": []any{12, 190, 90, 204}, "overlaps": []any{"ai_t"}, "covers_bars": 4},
 		map[string]any{"id": "ai_t", "box": []any{1150, 100, 1230, 120}, "label": []any{1150, 100, 1230, 120}, "cut": true},
 		map[string]any{"id": "ai_q", "off": true},
+		map[string]any{"id": "ai_p", "box": []any{1180, 300, 1200, 320}, "cut": true},
 	}}
 	read["drawings"] = []any{
 		map[string]any{"id": "ai_z", "kind": "rectangle", "author": "ai", "timeframe": "1h", "show_on": "this_and_lower", "group": "BTC 1h range", "hidden_by_user": true,
@@ -465,7 +466,8 @@ func TestChartView_TimeframesHidingLayout(t *testing.T) {
 	assert.Contains(t, out, "ai_z\t10,200 → 400,260\t12,190 → 90,204\tits text runs into ai_t; its text lies over 4 bar(s)\n")
 	assert.Contains(t, out, "ai_t\t1150,100 → 1230,120\t1150,100 → 1230,120\tits text is cut at an edge\n")
 	assert.Contains(t, out, "ai_q\t—\t—\tout of view\n")
-	assert.Contains(t, out, "2 of your drawings are hard to read")
+	assert.Contains(t, out, "ai_p\t1180,300 → 1200,320\t—\tits text is past an edge, off the screen\n")
+	assert.Contains(t, out, "3 of your drawings are hard to read")
 	assert.NotContains(t, out, "groups of drawings")
 
 	// Both hidden, and a group; no layout issues.

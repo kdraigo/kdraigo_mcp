@@ -421,7 +421,11 @@ func layoutReport(doc *render.Doc, l *chartLayout, list []chartDrawing) {
 		if d.Off {
 			notes = append(notes, "out of view")
 		}
-		if d.Cut {
+		switch {
+		case d.Cut && len(d.Label) == 0 && !d.Off:
+			// The page saw the drawing, but none of its text (bug 116).
+			notes = append(notes, "its text is past an edge, off the screen")
+		case d.Cut:
 			notes = append(notes, "its text is cut at an edge")
 		}
 		if len(d.Overlaps) > 0 {
@@ -1039,7 +1043,7 @@ func addChartFocus(s *server.MCPServer, d Deps) {
 		mcp.WithString("pair", mcp.Description("Pair to show, with venue, e.g. ETHUSDT")),
 		mcp.WithString("timeframe", mcp.Description("Timeframe to show, e.g. 15m, 1h, 4h, 1d")),
 		mcp.WithString("from", mcp.Description("Start of the time range to show, UTC (2026-11-10 00:00) or Unix seconds; with to")),
-		mcp.WithString("to", mcp.Description("End of the time range to show; with from")),
+		mcp.WithString("to", mcp.Description("End of the time range to show; with from. Past the last bar it leaves empty room on the right (at most as wide as the bars shown): use it to show a plan drawn there")),
 		mcp.WithString("point_time", mcp.Description("A bar to point at, UTC or Unix seconds; with point_price")),
 		mcp.WithNumber("point_price", mcp.Description("The price to point at")),
 		mcp.WithString("label", mcp.Description("A few words shown at the pointer (at most 80 characters)")),
