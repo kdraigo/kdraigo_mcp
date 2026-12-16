@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -61,6 +63,33 @@ type (
 		Target   *float64     `json:"target"`
 		Hidden   bool         `json:"hidden"`
 		Selected bool         `json:"selected"`
+		// Timeframe is the one an AI drawing is for, ShowOn where it shows.
+		Timeframe    string `json:"timeframe"`
+		ShowOn       string `json:"show_on"`
+		Group        string `json:"group"`
+		OffTimeframe bool   `json:"off_timeframe"`
+		HiddenByUser bool   `json:"hidden_by_user"`
+	}
+	// hiddenByUser: what the user hides on their chart, by author.
+	hiddenByUser struct {
+		AI   bool `json:"ai"`
+		Mine bool `json:"mine"`
+	}
+	// chartLayout is where the AI's drawings sit on the user's screen (page
+	// level 4): boxes are [left, top, right, bottom] in pixels of the price pane.
+	chartLayout struct {
+		W        int `json:"w"`
+		H        int `json:"h"`
+		OnScreen int `json:"on_screen"`
+		Drawings []struct {
+			ID         string    `json:"id"`
+			Box        []float64 `json:"box"`
+			Label      []float64 `json:"label"`
+			Off        bool      `json:"off"`
+			Cut        bool      `json:"cut"`
+			Overlaps   []string  `json:"overlaps"`
+			CoversBars int       `json:"covers_bars"`
+		} `json:"drawings"`
 	}
 	chartBar struct {
 		T int64   `json:"t"`
@@ -114,6 +143,10 @@ type (
 		Replay     *int64 `json:"replay"`
 		Follow     *bool  `json:"follow"`
 		AgeSeconds int    `json:"age_seconds"`
+		// HiddenByUser: what the user hides on that chart.
+		HiddenByUser *hiddenByUser `json:"hidden_by_user"`
+		// HiddenGroups: the groups of drawings the user hides on that chart.
+		HiddenGroups []string `json:"hidden_groups"`
 		// OtherPages: the user's other open Chart pages (with several open).
 		OtherPages []otherPage `json:"other_pages"`
 	}
@@ -139,6 +172,12 @@ type (
 			Price      *float64         `json:"price"`
 			Visible    bool             `json:"visible"`
 			At         time.Time        `json:"at"`
+			// From a page at level 4: what the user hides, whether they draw
+			// the AI's drawings in their own colours, and the layout.
+			HiddenByUser   *hiddenByUser `json:"hidden_by_user"`
+			HiddenGroups   []string      `json:"hidden_groups"`
+			AILookOverride bool          `json:"ai_look_override"`
+			Layout         *chartLayout  `json:"layout"`
 		} `json:"view"`
 		Live           bool           `json:"live"`
 		AgeSeconds     int            `json:"age_seconds"`
@@ -320,6 +359,88 @@ func whoDrew(author string) string {
 	return "user"
 }
 
+// hidingNote says what the user hides on their chart.
+func hidingNote(h *hiddenByUser) string {
+	switch {
+	case h.AI && h.Mine:
+		return "The user hides every drawing on their chart (theirs and yours): they see none of them until they show them again. Say in words where to look, or ask them to show your drawings."
+	case h.AI:
+		return "The user hides your drawings on their chart: they see none of them until they show them again (they are still listed below). Say in words where to look, or ask them to show your drawings."
+	default:
+		return "The user hides their own drawings on their chart (they are still listed below)."
+	}
+}
+
+// shownOn says on which timeframes a drawing shows.
+func shownOn(dr chartDrawing) string {
+	switch dr.ShowOn {
+	case "":
+		if dr.Author == "ai" {
+			return "every timeframe (drawn before timeframes were kept)"
+		}
+		return "every timeframe"
+	case "all":
+		return "every timeframe"
+	case "this_and_lower":
+		return dr.Timeframe + " and lower"
+	case "this_only":
+		return dr.Timeframe + " only"
+	}
+	return dr.ShowOn
+}
+
+// layoutMaxOnScreen is about how many drawings a chart holds and stays readable.
+const layoutMaxOnScreen = 7
+
+// layoutReport prints where the AI's drawings sit on the user's screen, and
+// what makes them hard to read.
+func layoutReport(doc *render.Doc, l *chartLayout, list []chartDrawing) {
+	px := func(b []float64) string {
+		if len(b) != 4 {
+			return render.Dash
+		}
+		return fmt.Sprintf("%.0f,%.0f → %.0f,%.0f", b[0], b[1], b[2], b[3])
+	}
+	head := fmt.Sprintf("On the user's screen: the price pane is %d×%d px, with %d drawing(s) in view (theirs and yours).", l.W, l.H, l.OnScreen)
+	if l.OnScreen > layoutMaxOnScreen {
+		head += fmt.Sprintf(" That is many: keep about %d in view, remove what is no longer needed (chart_remove), or show the details on a lower timeframe only (show_on).", layoutMaxOnScreen)
+	}
+	doc.Line("%s", head)
+	if len(l.Drawings) == 0 {
+		doc.Line("None of your drawings is drawn on this timeframe in view.")
+		return
+	}
+	text := map[string]string{}
+	for _, d := range list {
+		text[d.ID] = d.Text
+	}
+	rows := make([][]string, 0, len(l.Drawings))
+	problems := 0
+	for _, d := range l.Drawings {
+		var notes []string
+		if d.Off {
+			notes = append(notes, "out of view")
+		}
+		if d.Cut {
+			notes = append(notes, "its text is cut at an edge")
+		}
+		if len(d.Overlaps) > 0 {
+			notes = append(notes, "its text runs into "+strings.Join(d.Overlaps, ", "))
+		}
+		if d.CoversBars > 0 {
+			notes = append(notes, fmt.Sprintf("its text lies over %d bar(s)", d.CoversBars))
+		}
+		if len(notes) > 0 && !d.Off {
+			problems++
+		}
+		rows = append(rows, []string{d.ID, px(d.Box), px(d.Label), orDash(strings.Join(notes, "; "))})
+	}
+	doc.Table("Your drawings on the screen (boxes: left,top → right,bottom in px; top left is 0,0)", []string{"id", "box", "text box", "readability"}, rows, nil)
+	if problems > 0 {
+		doc.Line("%d of your drawings are hard to read: move the text (chart_draw with the id and new points), shorten or drop it, or remove the drawing; then look again.", problems)
+	}
+}
+
 func addChartView(s *server.MCPServer, d Deps) {
 	tool := mcp.NewTool("chart_view",
 		mcp.WithDescription("What is on the user's chart right now, when they share it (the switch \"Share with my AI\" on kdraigo.com/chart): the market and timeframe, the bars in view with every indicator's value at each bar "+
@@ -409,6 +530,15 @@ func addChartView(s *server.MCPServer, d Deps) {
 			}
 		} else {
 			doc.Line("%s", chartReadOnlyNote(ctx))
+		}
+		if h := v.HiddenByUser; h != nil && (h.AI || h.Mine) {
+			doc.Line("%s", hidingNote(h))
+		}
+		if len(v.HiddenGroups) > 0 {
+			doc.Line("The user hides these groups of drawings on their chart: %s. They are still listed below; the user does not see them until they show them again.", strings.Join(v.HiddenGroups, ", "))
+		}
+		if v.AILookOverride {
+			doc.Line("The user draws your drawings in their own colours: your colours carry no meaning on their screen, so say in words which zone is which.")
 		}
 		doc.Line(chartText)
 
@@ -516,17 +646,39 @@ func addChartView(s *server.MCPServer, d Deps) {
 			doc.Line("No drawings on this market's chart.")
 		} else {
 			drows := make([][]string, 0, len(read.Drawings))
+			groups := false
 			for _, dr := range read.Drawings {
-				flags := ""
+				groups = groups || dr.Group != ""
+			}
+			for _, dr := range read.Drawings {
+				var flags []string
 				if dr.Selected {
-					flags = "selected by the user"
+					flags = append(flags, "selected by the user")
 				}
 				if dr.Hidden {
-					flags = strings.TrimPrefix(flags+", hidden", ", ")
+					flags = append(flags, "hidden")
 				}
-				drows = append(drows, []string{dr.ID, whoDrew(dr.Author), dr.Kind, describePoints(dr), orDash(dr.Text), orDash(flags)})
+				if dr.OffTimeframe {
+					flags = append(flags, "not drawn on "+v.Timeframe)
+				}
+				if dr.HiddenByUser {
+					flags = append(flags, "hidden by the user's button")
+				}
+				row := []string{dr.ID, whoDrew(dr.Author), dr.Kind, describePoints(dr), orDash(dr.Text), shownOn(dr), orDash(strings.Join(flags, ", "))}
+				if groups {
+					row = append(row, orDash(dr.Group))
+				}
+				drows = append(drows, row)
 			}
-			doc.Table("Drawings (all on this market, in view or not)", []string{"id", "by", "kind", "where", "text", "state"}, drows, nil)
+			header := []string{"id", "by", "kind", "where", "text", "shows on", "state"}
+			if groups {
+				header = append(header, "group")
+			}
+			doc.Table("Drawings (all on this market, in view or not)", header, drows, nil)
+			if l := v.Layout; l != nil {
+				doc.Blank()
+				layoutReport(doc, l, read.Drawings)
+			}
 		}
 		doc.Blank()
 		doc.Line("The user's chart: %s", chartLink(v.Venue, v.Pair, v.Timeframe))
@@ -723,11 +875,15 @@ func addChartDraw(s *server.MCPServer, d Deps) {
 	tool := mcp.NewTool("chart_draw",
 		mcp.WithDescription("Draw on the user's shared chart: levels, trend lines, zones, a trade plan (entry, stop, target), arrows, text. The drawings appear on their chart at once, in your colour and marked as the AI's. "+
 			"Look first (chart_view) and place points on bars and prices that are there; draw a little and label it, then say in the chat what you drew and why. "+
+			"Keep it readable: a drawing is for one timeframe (timeframe, default the one the chart shows) and shows there and on lower ones (show_on: this_and_lower, this_only, all, or a range like 15m-4h), so a 15m detail stays off the 4h chart; "+
+			"mark a local support or resistance as a rectangle from its first touch, not a horizontal-line across all history (that is for weekly levels, with show_on all); name the reading with group, and remove an old group (chart_remove group) before you redraw it. "+
+			"After drawing, chart_view reports where your drawings sit on the user's screen: fix text that runs into other text, is cut, or lies over the bars. "+
 			"An id replaces that drawing of yours (to move a line); you cannot change the user's drawings. A position is a plan drawn for the user: nothing is ordered. Kinds and their points: chart_drawing_types. "+
 			"A text takes text_size (8–48), bold and italic. The venue and the pair must be a market the platform has: copy them from chart_view. Part of Plus and Pro; works only while the user shares the chart."),
 		mcp.WithString("venue", mcp.Required(), mcp.Description("The chart's venue as chart_view names it, e.g. binance_futures")),
 		mcp.WithString("pair", mcp.Required(), mcp.Description("The chart's pair as chart_view names it, e.g. BTCUSDT")),
-		mcp.WithArray("drawings", mcp.Required(), mcp.Description(`1–20 drawings, e.g. [{"kind":"horizontal-line","points":[{"price":64250}],"text":"weekly support"},{"kind":"trend-line","points":[{"time":"2026-11-12 10:00","price":63100},{"time":"2026-11-14 16:00","price":64250}]},{"kind":"text","points":[{"time":"2026-11-14 16:00","price":64900}],"text":"Range high","text_size":18,"bold":true},{"kind":"long-position","points":[{"time":"2026-11-16 14:00","price":64250},{"time":"2026-11-18 14:00"}],"stop":63600,"target":65900}]`),
+		mcp.WithString("group", mcp.Description(`Names the reading these drawings belong to, e.g. "BTC 4h range" (up to 60 characters): set on each drawing without its own group. The user hides or removes a group at once`)),
+		mcp.WithArray("drawings", mcp.Required(), mcp.Description(`1–20 drawings; each may take "timeframe" (15m, 4h…) and "show_on". E.g. [{"kind":"horizontal-line","points":[{"price":64250}],"text":"weekly support","show_on":"all"},{"kind":"rectangle","points":[{"time":"2026-11-12 10:00","price":64400},{"time":"2026-11-16 14:00","price":64100}],"timeframe":"1h"},{"kind":"trend-line","points":[{"time":"2026-11-12 10:00","price":63100},{"time":"2026-11-14 16:00","price":64250}]},{"kind":"text","points":[{"time":"2026-11-14 16:00","price":64900}],"text":"Range high","text_size":18,"bold":true},{"kind":"long-position","points":[{"time":"2026-11-16 14:00","price":64250},{"time":"2026-11-18 14:00"}],"stop":63600,"target":65900}]`),
 			mcp.Items(map[string]any{"type": "object"})),
 		additive(false),
 	)
@@ -744,11 +900,21 @@ func addChartDraw(s *server.MCPServer, d Deps) {
 		if err != nil {
 			return toolErr(err), nil
 		}
+		if g := strings.TrimSpace(req.GetString("group", "")); g != "" {
+			for _, dr := range list {
+				if own, _ := dr["group"].(string); strings.TrimSpace(own) == "" {
+					dr["group"] = g
+				}
+			}
+		}
 		var out struct {
 			Drawings []struct {
 				ID   string `json:"id"`
 				Body struct {
-					Kind string `json:"kind"`
+					Kind    string `json:"kind"`
+					DrawnOn string `json:"drawn_on"`
+					ShowOn  string `json:"show_on"`
+					Group   string `json:"group"`
 				} `json:"body"`
 			} `json:"drawings"`
 			Listening int       `json:"listening"`
@@ -758,20 +924,51 @@ func addChartDraw(s *server.MCPServer, d Deps) {
 			return toolErr(err), nil
 		}
 		names := make([]string, len(out.Drawings))
+		groups := map[string]bool{}
+		everywhere := 0
 		for i, dr := range out.Drawings {
-			names[i] = fmt.Sprintf("%s (%s)", dr.ID, dr.Body.Kind)
+			b := dr.Body
+			names[i] = fmt.Sprintf("%s (%s, shows on %s)", dr.ID, b.Kind, shownOn(chartDrawing{Author: "ai", ShowOn: b.ShowOn, Timeframe: b.DrawnOn}))
+			if b.Group != "" {
+				groups[b.Group] = true
+			}
+			if b.ShowOn == "all" && b.DrawnOn == "" {
+				everywhere++
+			}
 		}
-		return toolText(fmt.Sprintf("Drew %d on %s %s: %s. %s Keep the ids to move or remove them (chart_draw with id, chart_remove).",
-			len(out.Drawings), venue, pair, strings.Join(names, ", "), whereSeen(out.Listening, out.Chart, venue, pair))), nil
+		text := fmt.Sprintf("Drew %d on %s %s: %s.", len(out.Drawings), venue, pair, strings.Join(names, ", "))
+		if len(groups) > 0 {
+			text += " Group: " + strings.Join(slices.Sorted(maps.Keys(groups)), ", ") + "."
+		}
+		if everywhere > 0 {
+			text += " The chart's timeframe for this market is not known (no open page shows it), so these show on every timeframe: pass timeframe to keep a detail off the higher ones."
+		}
+		text += " " + whereSeen(out.Listening, out.Chart, venue, pair)
+		if out.Chart != nil && out.Chart.HiddenByUser != nil && out.Chart.HiddenByUser.AI && sameMarket(out.Chart, venue, pair) {
+			text += " The user hides your drawings on their chart, so they do not see these until they show them again: say so."
+		} else if out.Chart != nil && sameMarket(out.Chart, venue, pair) {
+			var hidden []string
+			for _, g := range out.Chart.HiddenGroups {
+				if groups[g] {
+					hidden = append(hidden, g)
+				}
+			}
+			if len(hidden) > 0 {
+				text += " The user hides the group " + strings.Join(hidden, ", ") + " on their chart, so they do not see these until they show it again: say so, or use another group."
+			}
+		}
+		text += " Keep the ids to move or remove them (chart_draw with id, chart_remove). Then chart_view: it reports whether your drawings are readable on the user's screen."
+		return toolText(text), nil
 	})
 }
 
 func addChartRemove(s *server.MCPServer, d Deps) {
 	tool := mcp.NewTool("chart_remove",
-		mcp.WithDescription("Remove your own drawings from the user's chart: the ids given, or all of yours on that market. The user's drawings are theirs: you cannot remove them. Part of Plus and Pro; works only while the user shares the chart (with sharing off the chart stays as they left it)."),
+		mcp.WithDescription("Remove your own drawings from the user's chart: the ids given, a group of yours (before you redraw a reading), or all of yours on that market. The user's drawings are theirs: you cannot remove them. Part of Plus and Pro; works only while the user shares the chart (with sharing off the chart stays as they left it)."),
 		mcp.WithString("venue", mcp.Required(), mcp.Description("The chart's venue, e.g. binance_futures")),
 		mcp.WithString("pair", mcp.Required(), mcp.Description("The chart's pair, e.g. BTCUSDT")),
 		mcp.WithArray("ids", mcp.Description("Ids of your drawings to remove (chart_view lists them, by AI)"), mcp.WithStringItems()),
+		mcp.WithString("group", mcp.Description("Removes every drawing of yours in this group (chart_view lists the groups)")),
 		mcp.WithBoolean("all", mcp.Description("true removes every drawing of yours on this market")),
 		destructive(true),
 	)
@@ -782,9 +979,27 @@ func addChartRemove(s *server.MCPServer, d Deps) {
 		}
 		ids := req.GetStringSlice("ids", nil)
 		all := req.GetBool("all", false)
+		group := strings.TrimSpace(req.GetString("group", ""))
+		given := 0
+		for _, on := range []bool{all, len(ids) > 0, group != ""} {
+			if on {
+				given++
+			}
+		}
 		switch {
-		case all && len(ids) > 0:
-			return toolErr(fmt.Errorf("chart_remove: give ids, or all=true, not both")), nil
+		case given > 1:
+			return toolErr(fmt.Errorf("chart_remove: give ids, a group, or all=true: one of them")), nil
+		case group != "":
+			var out struct {
+				Removed int `json:"removed"`
+			}
+			if err := d.sendQuery(ctx, "chart_remove", http.MethodDelete, client.Research, drawingsPath(venue, pair), url.Values{"author": {"ai"}, "group": {group}}, nil, &out); err != nil {
+				return toolErr(err), nil
+			}
+			if out.Removed == 0 {
+				return toolText(fmt.Sprintf("No drawing of yours in group %q on %s %s: nothing removed (chart_view lists the groups).", group, venue, pair)), nil
+			}
+			return toolText(fmt.Sprintf("Removed your %d drawing(s) of group %q from %s %s. The user's drawings are untouched.", out.Removed, group, venue, pair)), nil
 		case all:
 			var out struct {
 				Removed int `json:"removed"`
@@ -794,7 +1009,7 @@ func addChartRemove(s *server.MCPServer, d Deps) {
 			}
 			return toolText(fmt.Sprintf("Removed your %d drawing(s) from %s %s. The user's drawings are untouched.", out.Removed, venue, pair)), nil
 		case len(ids) == 0:
-			return toolErr(fmt.Errorf("chart_remove: give the ids to remove, or all=true")), nil
+			return toolErr(fmt.Errorf("chart_remove: give the ids to remove, a group, or all=true")), nil
 		}
 		var done, failed []string
 		for _, id := range ids {
