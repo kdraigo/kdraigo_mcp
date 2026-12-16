@@ -491,7 +491,8 @@ func TestChartView_TimeframesHidingLayout(t *testing.T) {
 	assert.NotContains(t, out, "On the user's screen:")
 	view["visible"] = true
 	out, _ = call(t, s, "chart_view", nil)
-	assert.Contains(t, out, "the chart is still drawing the view it was just given")
+	assert.Contains(t, out, "the chart has not drawn the view it was just given yet")
+	assert.Contains(t, out, "the user's browser window is likely covered or minimized")
 }
 
 // chart_draw sets the group on each drawing without one and says where each

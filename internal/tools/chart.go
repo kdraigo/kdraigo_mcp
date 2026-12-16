@@ -398,7 +398,7 @@ func shownOn(dr chartDrawing) string {
 // report is the screen before the range or the timeframe it was given.
 func layoutWaitsNote(inFront bool) string {
 	if inFront {
-		return "Where your drawings sit on the user's screen is not in this answer: the chart is still drawing the view it was just given (or loading its bars). Call chart_view again in a moment."
+		return "Where your drawings sit on the user's screen is not in this answer: the chart has not drawn the view it was just given yet (or is loading its bars). Call chart_view again in a moment. If it says so again, the user's browser window is likely covered or minimized: a tab counts as in front there but draws nothing until the user looks at it, so ask them to."
 	}
 	return "Where your drawings sit on the user's screen is not known yet: their Chart tab is in the background and has not drawn the view it was given (a tab in the background draws nothing). The range above is the one it shows next. The layout comes once the user brings the tab to the front: ask them to, then call chart_view again before judging how your drawings read."
 }
