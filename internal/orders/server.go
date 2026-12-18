@@ -432,6 +432,35 @@ type ManagerState struct {
 		Trail      *orderplan.Trail      `json:"trail"`
 		Triggered  string                `json:"triggered"`
 	} `json:"armed"`
+	// Limits is what the manager allows, from its orders file (dev_sdk
+	// ordermanager.ManagerLimits, order_manager v0.12.0 on; nil before).
+	Limits *ManagerLimits `json:"limits"`
+}
+
+// ManagerLimits is an order manager's limits as it reports them: amounts in
+// USDT, gaps as fractions (0.005 = 0.5%).
+type ManagerLimits struct {
+	RiskPerTrade     float64            `json:"risk_per_trade"`
+	RiskPerMarket    map[string]float64 `json:"risk_per_market"`
+	MaxPositionValue float64            `json:"max_position_value"`
+	Leverage         float64            `json:"leverage"`
+	MaxLeverage      float64            `json:"max_leverage"`
+	MaxOpenPositions int                `json:"max_open_positions"`
+	MaxDailyLoss     float64            `json:"max_daily_loss"`
+	MaxOrdersPerDay  int                `json:"max_orders_per_day"`
+	MinRewardToRisk  float64            `json:"min_reward_to_risk"`
+	MaxEntryGap      float64            `json:"max_entry_gap"`
+	MaxLimitGap      float64            `json:"max_limit_gap"`
+	MinStopGap       float64            `json:"min_stop_gap"`
+	Markets          []string           `json:"markets"`
+	PriceDrift       float64            `json:"price_drift"`
+	RiskSlack        float64            `json:"risk_slack"`
+	LimitRestHours   float64            `json:"limit_rest_hours"`
+	ArmMaxDays       float64            `json:"arm_max_days"`
+	AutoAllowed      bool               `json:"auto_allowed"`
+	// TradFi: open, not_signed, none (none listed on its network), or empty
+	// (not checked yet).
+	TradFi string `json:"tradfi"`
 }
 
 // Managers lists the user's order managers.

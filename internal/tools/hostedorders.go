@@ -38,7 +38,8 @@ func RegisterHostedOrders(s *server.MCPServer, d Deps) {
 		mcp.WithDescription(`Propose a long-position or short-position drawing on the user's chart as an order, on the account the user chose: "paper", one of their paper wallets (kdraigo sizes it from the wallet's limits and places it), or "manager", their exchange account through their own order manager (it sizes the order from the limits on its server and places it). `+
 			"Either way the exact order waits for the user's yes on kdraigo.com/chart or in Telegram (5 minutes): you never confirm it, and an order from here is never placed without asking. "+
 			"A manager order reaches the order manager only if its owner allows orders from a browser AI on it (accept_proposals_from: hosted, on that server); if not, it says so, and the paper wallet works meanwhile. "+
-			"Only when the user asked for an order; ask them market or limit, and paper or their order manager, if they did not say. chart_view lists the drawings and their ids."),
+			"Only when the user asked for an order; ask them market or limit, and paper or their order manager, if they did not say. chart_view lists the drawings and their ids. "+
+			`With account "manager", read its limits in order_positions first and propose within them.`),
 		mcp.WithString("account", mcp.Required(), mcp.Enum("paper", "manager"), mcp.Description(accountDesc)),
 		mcp.WithString("drawing_id", mcp.Required(), mcp.Description("The position drawing's id, from chart_view")),
 		mcp.WithString("entry_type", mcp.Required(), mcp.Enum("market", "limit"), mcp.Description("How the user chose to enter: at market now, or a limit at the drawing's entry")),
@@ -119,7 +120,7 @@ func RegisterHostedOrders(s *server.MCPServer, d Deps) {
 	})
 
 	add(s, mcp.NewTool("order_positions",
-		mcp.WithDescription(`What is open on the account: "paper" (a paper wallet) or "manager" (the user's exchange account, as their order manager last reported it, and whether it takes orders from a browser AI). Each position (side, size, entry, the price now, P&L, its stop and target, the liquidation) and the resting entries with their ids. Read it before order_close, order_cancel or order_move_stop. Reads only.`),
+		mcp.WithDescription(`What is open on the account: "paper" (a paper wallet) or "manager" (the user's exchange account, as their order manager last reported it, and whether it takes orders from a browser AI). Each position (side, size, entry, the price now, P&L, its stop and target, the liquidation) and the resting entries with their ids; for "manager", also its limits (risk, size, entry and stop gaps, how long a limit rests, TradFi access). Read it before order_propose, order_close, order_cancel or order_move_stop. Reads only.`),
 		mcp.WithString("account", mcp.Required(), mcp.Enum("paper", "manager"), mcp.Description(`Which account to read: "paper" or "manager"; read both when the user did not say`)),
 		mcp.WithString("paper_wallet", mcp.Description(`With account "paper": `+paperWalletDesc+"; empty is the active one")),
 		mcp.WithString("manager", mcp.Description(hostedManagerDesc)),

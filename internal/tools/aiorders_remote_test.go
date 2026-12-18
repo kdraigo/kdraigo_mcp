@@ -329,7 +329,10 @@ func TestOrders_HostedManager(t *testing.T) {
 		"/research/api/v1/dev/orders/managers": jsonReply(managers),
 		"/research/api/v1/dev/orders/managers/om-bots-1": jsonReply(map[string]any{"id": "om-bots-1", "name": "bots-1", "venue": "binance_futures", "network": "mainnet", "online": true,
 			"checks_origin": true, "accepts_from": []any{"local", "hosted"}, "state_at": "2026-11-30T14:21:30Z",
-			"state": map[string]any{"available": 293.76, "equity": 296.78, "positions": []any{}}}),
+			"state": map[string]any{"available": 293.76, "equity": 296.78, "positions": []any{},
+				"limits": map[string]any{"risk_per_trade": 5, "max_position_value": 400, "leverage": 5, "max_leverage": 5, "max_open_positions": 3, "max_daily_loss": 3,
+					"max_entry_gap": 0.005, "max_limit_gap": 0.02, "min_stop_gap": 0.003, "price_drift": 0.003, "risk_slack": 0.15, "limit_rest_hours": 24, "arm_max_days": 7,
+					"auto_allowed": false, "tradfi": "open"}}}),
 	})
 
 	out, isErr := call(t, s, "order_propose", map[string]any{"account": "manager", "drawing_id": "ai_1", "entry_type": "market", "pair": "xrpusdt",
@@ -353,6 +356,9 @@ func TestOrders_HostedManager(t *testing.T) {
 	require.False(t, isErr, out)
 	assert.Contains(t, out, `Your order manager "bots-1" on binance_futures mainnet`)
 	assert.Contains(t, out, "Takes proposals from: local, hosted. Orders from a browser AI (claude.ai, ChatGPT): yes.")
+	assert.Contains(t, out, "Wallet: equity 296.78 USDT, 293.76 free.\nIts limits (its orders file, on its server; read them before order_propose")
+	assert.Contains(t, out, "- limit entry: within 2% of the price now (an armed one: of its arm level); once placed it rests 24 hours at most")
+	assert.Contains(t, out, "- TradFi perpetuals (gold, oil, stocks, ETFs): open to this account\n")
 }
 
 // order_set_rules: the whole set goes to the order manager as a rules

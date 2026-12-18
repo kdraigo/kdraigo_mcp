@@ -282,7 +282,8 @@ const paperWalletLocal = "Set it to act on one of the user's paper wallets inste
 func addOrderPositions(s *server.MCPServer, a *AIOrders, srv orders.HTTPServer) {
 	tool := mcp.NewTool("order_positions",
 		mcp.WithDescription("What is open on the exchange account this computer places orders on (or, with paper_wallet, on a paper wallet): each position (side, size, entry, the price now, P&L, its stop, the liquidation) "+
-			"and the resting entry orders with their ids. Read it before order_close, order_cancel or order_move_stop. Reads only."),
+			"and the resting entry orders with their ids; with the order manager (executor: remote), also its limits (risk, size, entry and stop gaps, how long a limit rests, TradFi access). "+
+			"Read it before order_propose, order_close, order_cancel or order_move_stop. Reads only."),
 		mcp.WithString("pair", mcp.Description("One contract, e.g. BTCUSDT; empty reads every open position")),
 		mcp.WithString("paper_wallet", mcp.Description(paperWalletLocal)),
 		readOnly(), local(),
@@ -554,7 +555,8 @@ func addOrderPropose(s *server.MCPServer, a *AIOrders, srv orders.HTTPServer) {
 	tool := mcp.NewTool("order_propose",
 		mcp.WithDescription("Propose a long-position or short-position drawing on the user's chart as an order. This computer sizes it from the user's own limits on the exchange's numbers now, checks it, "+
 			"and sends the exact order to kdraigo.com for the user to confirm on the Chart page (5 minutes). It places nothing by itself: the order is placed from this computer only after the user's yes. "+
-			"Only when the user asked for an order; ask them market or limit if they did not say, and whether it is for their exchange account or a paper wallet (paper_wallet). chart_view lists the drawings and their ids."),
+			"Only when the user asked for an order; ask them market or limit if they did not say, and whether it is for their exchange account or a paper wallet (paper_wallet). chart_view lists the drawings and their ids. "+
+			"With the order manager (executor: remote), read its limits in order_positions first and propose within them."),
 		mcp.WithString("drawing_id", mcp.Required(), mcp.Description("The position drawing's id, from chart_view")),
 		mcp.WithString("entry_type", mcp.Required(), mcp.Enum("market", "limit"), mcp.Description("How the user chose to enter: at market now, or a limit at the drawing's entry")),
 		mcp.WithString("venue", mcp.Description("The drawing's chart venue; empty is the shared chart's")),
@@ -1299,6 +1301,7 @@ func (a *AIOrders) positionsRemote(ctx context.Context, pair string) *mcp.CallTo
 		return toolText(b.String())
 	}
 	fmt.Fprintf(&b, "Wallet: equity %s USDT, %s free.\n", num(s.Equity), num(s.Available))
+	b.WriteString(managerLimitsText(s.Limits, m.Venue))
 	shown := 0
 	for _, p := range s.Positions {
 		if pair != "" && p.Symbol != pair {
