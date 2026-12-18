@@ -94,7 +94,7 @@ func TestResultLine(t *testing.T) {
 	assert.Equal(t, "not placed: the market or the account changed since it was confirmed",
 		line(map[string]any{"error": "not placed: the market or the account changed since it was confirmed"}))
 	assert.Equal(t, "", resultLine(nil))
-	assert.Equal(t, "ARMED, nothing on the exchange yet: the order manager will place the limit entry once a 1d bar closes below 660 (waits until 2026-12-21 00:00 UTC; order_positions shows it)",
+	assert.Equal(t, "ARMED, nothing on the exchange yet: the order manager will place the limit entry once a 1d bar closes below 660 (waits until 2026-12-21 00:00 UTC; once placed, the limit rests 24 hours at most; order_positions shows it)",
 		line(map[string]any{"armed": map[string]any{"when": "place the limit entry once a 1d bar closes below 660", "until": "2026-12-21T00:00:00Z"}}))
 }
 

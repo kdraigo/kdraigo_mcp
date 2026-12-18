@@ -700,7 +700,8 @@ const conditionsHelp = `Rules the order manager checks on closed bars, only when
 	`E.g. a plan "off on a 4h close above 62,615" is {"kind":"close_above","timeframe":"4h","price":62615,"applies":"entry"}. ` +
 	`Arm on close, for a limit entry, when the user wants the order to wait for a bar's close (e.g. while they sleep): {"kind":"close_below","timeframe":"1d","price":660,"applies":"arm"} keeps the confirmed order with NOTHING on the exchange until a bar of that timeframe closes beyond the price; then the order manager checks it again (the user's limits, the account, the limit resting) and places the limit with its stop. ` +
 	`A short arms on a close below a level with its limit at or above it, a long on a close above with its limit at or below it (the limit waits for the retest); one arm per order. ` +
-	`{"kind":"time","at":"2026-12-21 00:00","applies":"arm"} ends the wait unplaced (at most 7 days, the default). Once placed, the limit rests 24 hours (no "entry" time with an arm); "entry" and "position" closes count from then. ` +
+	`How long it waits: {"kind":"time","at":"2026-12-21 00:00","applies":"arm"} ends the wait unplaced (UTC, at most 7 days ahead); without one the order manager writes in 48 hours from the proposal (an order manager from v0.13.0; before, 7 days), and the card shows it. Set it when the setup goes stale sooner, e.g. a 4h breakout that should come within a day. ` +
+	`Once placed, the limit rests 24 hours (no "entry" time with an arm); "entry" and "position" closes count from then. ` +
 	`The size is fixed when the user confirms; order_positions lists it as ARMED with an id order_cancel takes.`
 
 // stopRulesHelp is order_propose's stop_rules, explained.
@@ -924,6 +925,9 @@ func ticketText(t orderplan.Ticket) string {
 	for _, c := range t.Conditions {
 		b.WriteString("The order manager will " + c.Text() + ".\n")
 	}
+	if _, armed := t.Armed(); armed {
+		b.WriteString("Once a bar arms it, the limit rests 24 hours at most, then is cancelled unfilled.\n")
+	}
 	for _, r := range t.StopRules {
 		b.WriteString("Stop rule: " + r.Text() + ".\n")
 	}
@@ -1005,7 +1009,7 @@ func resultLine(raw json.RawMessage) string {
 		parts = append(parts, "POSITION OPEN WITHOUT A STOP")
 	}
 	if r.Armed != nil {
-		parts = append(parts, fmt.Sprintf("ARMED, nothing on the exchange yet: the order manager will %s (waits until %s UTC; order_positions shows it)",
+		parts = append(parts, fmt.Sprintf("ARMED, nothing on the exchange yet: the order manager will %s (waits until %s UTC; once placed, the limit rests 24 hours at most; order_positions shows it)",
 			r.Armed.When, r.Armed.Until.UTC().Format("2006-01-02 15:04")))
 	}
 	if r.Result != nil {
@@ -1424,7 +1428,8 @@ func (a *AIOrders) positionsRemote(ctx context.Context, pair string) *mcp.CallTo
 		if r.Trail != nil {
 			more += " Once filled: " + r.Trail.Text(orderplan.Side(strings.ToLower(r.Side))) + "."
 		}
-		state := fmt.Sprintf("it will %s (waits until %s UTC)", r.Arm.Text(), r.Until.UTC().Format("2006-01-02 15:04"))
+		state := fmt.Sprintf("it will %s (waits until %s UTC); once placed, the limit rests %s hours at most, then is cancelled unfilled",
+			r.Arm.Text(), r.Until.UTC().Format("2006-01-02 15:04"), num(restHours(s.Limits)))
 		if r.Triggered != "" {
 			state = "its bar closed (" + r.Triggered + "): being placed now"
 		}

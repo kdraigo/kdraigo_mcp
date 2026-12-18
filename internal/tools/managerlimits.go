@@ -48,7 +48,11 @@ func managerLimitsText(l *orders.ManagerLimits, venue string) string {
 		pct(l.MaxEntryGap), pct(l.PriceDrift), pct(l.RiskSlack))
 	fmt.Fprintf(&b, "- limit entry: within %s of the price now (an armed one: of its arm level); once placed it rests %s hours at most, then is cancelled unfilled\n",
 		pct(l.MaxLimitGap), num(l.LimitRestHours))
-	fmt.Fprintf(&b, "- armed entry (arm on a bar's close): waits for its bar up to %s days, and that long when the order gives no time\n", num(l.ArmMaxDays))
+	if l.ArmDefaultHours > 0 {
+		fmt.Fprintf(&b, "- armed entry (arm on a bar's close): waits for its bar %s hours unless the order gives its own time (up to %s days)\n", num(l.ArmDefaultHours), num(l.ArmMaxDays))
+	} else {
+		fmt.Fprintf(&b, "- armed entry (arm on a bar's close): waits for its bar up to %s days, and that long when the order gives no time\n", num(l.ArmMaxDays))
+	}
 	fmt.Fprintf(&b, "- stop: at least %s from the entry\n", pct(l.MinStopGap))
 	if len(l.Markets) > 0 {
 		fmt.Fprintf(&b, "- markets: only %s\n", strings.Join(l.Markets, ", "))
@@ -74,4 +78,13 @@ func managerLimitsText(l *orders.ManagerLimits, venue string) string {
 		b.WriteString(tradFi + l.TradFi + "\n")
 	}
 	return b.String()
+}
+
+// restHours is how long a placed limit entry rests: the manager's own word,
+// or 24 hours (every order manager so far).
+func restHours(l *orders.ManagerLimits) float64 {
+	if l != nil && l.LimitRestHours > 0 {
+		return l.LimitRestHours
+	}
+	return 24
 }

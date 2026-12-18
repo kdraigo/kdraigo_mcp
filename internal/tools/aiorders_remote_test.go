@@ -437,7 +437,7 @@ func TestOrders_RemoteArmed(t *testing.T) {
 	out, isErr = call(t, s, "order_positions", nil)
 	require.False(t, isErr, out)
 	assert.Contains(t, out, "- ARMED limit entry SHORT 0.1 ZECUSDT at 665, stop 715, target 570 (id armed:p-1): nothing on the exchange yet; "+
-		"it will place the limit entry once a 1d bar closes below 660 (waits until 2026-12-21 00:00 UTC). Once placed, it will cancel the entry if a 4h bar closes above 690.")
+		"it will place the limit entry once a 1d bar closes below 660 (waits until 2026-12-21 00:00 UTC); once placed, the limit rests 24 hours at most, then is cancelled unfilled. Once placed, it will cancel the entry if a 4h bar closes above 690.")
 
 	out, isErr = call(t, s, "order_cancel", map[string]any{"pair": "ZECUSDT", "order_id": "armed:p-1"})
 	require.False(t, isErr, out)

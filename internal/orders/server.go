@@ -457,6 +457,7 @@ type ManagerLimits struct {
 	RiskSlack        float64            `json:"risk_slack"`
 	LimitRestHours   float64            `json:"limit_rest_hours"`
 	ArmMaxDays       float64            `json:"arm_max_days"`
+	ArmDefaultHours  float64            `json:"arm_default_hours"` // v0.13.0 on; 0: the 7-day maximum
 	AutoAllowed      bool               `json:"auto_allowed"`
 	// TradFi: open, not_signed, none (none listed on its network), or empty
 	// (not checked yet).
