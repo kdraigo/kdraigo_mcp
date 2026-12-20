@@ -556,7 +556,8 @@ func addOrderPropose(s *server.MCPServer, a *AIOrders, srv orders.HTTPServer) {
 		mcp.WithDescription("Propose a long-position or short-position drawing on the user's chart as an order. This computer sizes it from the user's own limits on the exchange's numbers now, checks it, "+
 			"and sends the exact order to kdraigo.com for the user to confirm on the Chart page (5 minutes). It places nothing by itself: the order is placed from this computer only after the user's yes. "+
 			"Only when the user asked for an order; ask them market or limit if they did not say, and whether it is for their exchange account or a paper wallet (paper_wallet). chart_view lists the drawings and their ids. "+
-			"With the order manager (executor: remote), read its limits in order_positions first and propose within them."),
+			"With the order manager (executor: remote), read its limits in order_positions first and propose within them. "+
+			"When that account already holds positions or entries in the same direction, the answer adds a warning with what is lost if every stop fills: tell the user before they confirm."),
 		mcp.WithString("drawing_id", mcp.Required(), mcp.Description("The position drawing's id, from chart_view")),
 		mcp.WithString("entry_type", mcp.Required(), mcp.Enum("market", "limit"), mcp.Description("How the user chose to enter: at market now, or a limit at the drawing's entry")),
 		mcp.WithString("venue", mcp.Description("The drawing's chart venue; empty is the shared chart's")),
@@ -567,6 +568,7 @@ func addOrderPropose(s *server.MCPServer, a *AIOrders, srv orders.HTTPServer) {
 		mcp.WithArray("conditions", mcp.Description(conditionsHelp+" Needs the order manager (executor: remote)")),
 		mcp.WithArray("stop_rules", mcp.Description(stopRulesHelp)),
 		mcp.WithObject("trail", mcp.Description(trailHelp)),
+		mcp.WithString("replaces", mcp.Description(replacesHelp+" Needs the order manager (executor: remote)")),
 		mcp.WithString("paper_wallet", mcp.Description(paperWalletLocal)),
 		additive(false), local(),
 	)
@@ -587,8 +589,8 @@ func addOrderPropose(s *server.MCPServer, a *AIOrders, srv orders.HTTPServer) {
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		if (len(partials) > 0 || req.GetBool("stop_to_entry", false) || len(conds) > 0 || len(rules) > 0 || trail != nil) && (!a.Remote || req.GetString("paper_wallet", "") != "") {
-			return mcp.NewToolResultError("partials, stop_to_entry, conditions, stop_rules and trail are placed and followed by the user's order manager (executor: remote), not on a paper wallet or from this computer: propose without them, or ask the user to set up their order manager"), nil
+		if (len(partials) > 0 || req.GetBool("stop_to_entry", false) || len(conds) > 0 || len(rules) > 0 || trail != nil || replacesOf(req) != "") && (!a.Remote || req.GetString("paper_wallet", "") != "") {
+			return mcp.NewToolResultError("partials, stop_to_entry, conditions, stop_rules, trail and replaces are placed and followed by the user's order manager (executor: remote), not on a paper wallet or from this computer: propose without them (to change a waiting order there, cancel it, then propose), or ask the user to set up their order manager"), nil
 		}
 		if req.GetString("paper_wallet", "") != "" {
 			return paperPropose(ctx, srv, req, orders.KindOpen), nil
@@ -622,6 +624,16 @@ func addOrderPropose(s *server.MCPServer, a *AIOrders, srv orders.HTTPServer) {
 		}
 		return toolText(b.String()), nil
 	})
+}
+
+// replacesHelp is order_propose's replaces.
+const replacesHelp = "Only when the user asked to change an order still waiting (a resting limit entry or an armed one) on the same pair: its id, as order_positions lists it (an order id, or armed:…). " +
+	"This order takes its place with one yes from the user: the order manager checks the new one, cancels the old one, and places the new one only if the old one filled nothing (if it did, that is a position, followed with its stop, and nothing new is placed). " +
+	"Without it, a second entry on a pair with one waiting is refused at placing."
+
+// replacesOf is order_propose's replaces, trimmed.
+func replacesOf(req mcp.CallToolRequest) string {
+	return strings.TrimSpace(req.GetString("replaces", ""))
 }
 
 // ticketText is the exact order, as the user will see it to confirm.
@@ -922,6 +934,14 @@ func ticketText(t orderplan.Ticket) string {
 		fmt.Fprintf(&b, "Stop %s (lose %s USDT), target %s (win %s USDT), %.2fR; estimated liquidation %s.\n",
 			num(t.Stop), num(t.Risk), num(t.Target), num(t.Reward), t.RewardRisk, num(t.Liquidation))
 	}
+	if r := t.Replaces; r != nil {
+		what := "waiting"
+		if r.Armed {
+			what = "armed"
+		}
+		fmt.Fprintf(&b, "It REPLACES the %s %s %s entry at %s (%s): the same yes cancels that one and places this one; if it filled meanwhile, nothing new is placed.\n",
+			what, r.Side, num(r.Qty), num(r.Price), r.ID)
+	}
 	for _, c := range t.Conditions {
 		b.WriteString("The order manager will " + c.Text() + ".\n")
 	}
@@ -996,6 +1016,7 @@ func resultLine(raw json.RawMessage) string {
 		Error       string                  `json:"error"`
 		Unprotected bool                    `json:"unprotected"`
 		Paper       bool                    `json:"paper"`
+		Replaced    string                  `json:"replaced"`
 		Armed       *struct {
 			When  string    `json:"when"`
 			Until time.Time `json:"until"`
@@ -1007,6 +1028,9 @@ func resultLine(raw json.RawMessage) string {
 	var parts []string
 	if r.Unprotected {
 		parts = append(parts, "POSITION OPEN WITHOUT A STOP")
+	}
+	if r.Replaced != "" {
+		parts = append(parts, "the entry it replaces ("+r.Replaced+") was cancelled")
 	}
 	if r.Armed != nil {
 		parts = append(parts, fmt.Sprintf("ARMED, nothing on the exchange yet: the order manager will %s (waits until %s UTC; once placed, the limit rests 24 hours at most; order_positions shows it)",
@@ -1123,6 +1147,7 @@ func (a *AIOrders) proposeRemote(ctx context.Context, req mcp.CallToolRequest) *
 		DrawingID: req.GetString("drawing_id", ""), EntryType: req.GetString("entry_type", ""),
 		Risk: req.GetFloat("risk", 0), Manager: a.Manager,
 		Partials: partials, StopToEntry: req.GetBool("stop_to_entry", false), Conditions: conds, StopRules: rules, Trail: trail,
+		Replaces: replacesOf(req),
 	})
 	if err != nil {
 		return toolErr(err)
@@ -1140,6 +1165,7 @@ func (a *AIOrders) proposeRemote(ctx context.Context, req mcp.CallToolRequest) *
 		var b strings.Builder
 		if t, err := r.Proposal.OpenTicket(); err == nil {
 			b.WriteString(ticketText(t))
+			b.WriteString(a.exposureNote(ctx, t, replacesOf(req)))
 		}
 		if r.Proposal.Status == orders.StatusConfirmed {
 			fmt.Fprintf(&b, "\nProposal %s was confirmed without asking (the user's switch on kdraigo.com and auto_allowed on the order manager are both on): the order manager places it now. order_list shows the result.", r.Proposal.ID)
@@ -1254,12 +1280,16 @@ func (a *AIOrders) managerVenue(ctx context.Context) string {
 	return ""
 }
 
-// positionsRemote is order_positions with executor: remote: what the user's
-// order manager last reported it holds (it reports every 15 s).
-func (a *AIOrders) positionsRemote(ctx context.Context, pair string) *mcp.CallToolResult {
+// errNoManager: none of the user's order managers is the one this call names
+// or, unnamed, reporting now.
+var errNoManager = errors.New("no order manager reporting")
+
+// reportingManager is the manager this call names, or the first one
+// reporting now, with its last state.
+func (a *AIOrders) reportingManager(ctx context.Context) (*orders.ManagerView, error) {
 	list, err := a.Server.Managers(ctx)
 	if err != nil {
-		return toolErr(err)
+		return nil, err
 	}
 	var pick *orders.ManagerView
 	for i := range list {
@@ -1269,9 +1299,29 @@ func (a *AIOrders) positionsRemote(ctx context.Context, pair string) *mcp.CallTo
 		}
 	}
 	if pick == nil {
+		return nil, errNoManager
+	}
+	return a.Server.Manager(ctx, pick.ID)
+}
+
+// exposureNote is F5's warning for a ticket just proposed, from what the
+// manager last reported; empty when it cannot be read (the warning is extra,
+// never in the way).
+func (a *AIOrders) exposureNote(ctx context.Context, t orderplan.Ticket, skip string) string {
+	m, err := a.reportingManager(ctx)
+	if err != nil || m.State == nil {
+		return ""
+	}
+	return exposureText(t, m.State, skip)
+}
+
+// positionsRemote is order_positions with executor: remote: what the user's
+// order manager last reported it holds (it reports every 15 s).
+func (a *AIOrders) positionsRemote(ctx context.Context, pair string) *mcp.CallToolResult {
+	m, err := a.reportingManager(ctx)
+	if errors.Is(err, errNoManager) {
 		return mcp.NewToolResultError("No order manager of yours is reporting now (is it running?). Nothing was read.")
 	}
-	m, err := a.Server.Manager(ctx, pick.ID)
 	if err != nil {
 		return toolErr(err)
 	}

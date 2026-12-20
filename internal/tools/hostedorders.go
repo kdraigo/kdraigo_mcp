@@ -39,7 +39,8 @@ func RegisterHostedOrders(s *server.MCPServer, d Deps) {
 			"Either way the exact order waits for the user's yes on kdraigo.com/chart or in Telegram (5 minutes): you never confirm it, and an order from here is never placed without asking. "+
 			"A manager order reaches the order manager only if its owner allows orders from a browser AI on it (accept_proposals_from: hosted, on that server); if not, it says so, and the paper wallet works meanwhile. "+
 			"Only when the user asked for an order; ask them market or limit, and paper or their order manager, if they did not say. chart_view lists the drawings and their ids. "+
-			`With account "manager", read its limits in order_positions first and propose within them.`),
+			`With account "manager", read its limits in order_positions first and propose within them. `+
+			"When that account already holds positions or entries in the same direction, the answer adds a warning with what is lost if every stop fills: tell the user before they confirm."),
 		mcp.WithString("account", mcp.Required(), mcp.Enum("paper", "manager"), mcp.Description(accountDesc)),
 		mcp.WithString("drawing_id", mcp.Required(), mcp.Description("The position drawing's id, from chart_view")),
 		mcp.WithString("entry_type", mcp.Required(), mcp.Enum("market", "limit"), mcp.Description("How the user chose to enter: at market now, or a limit at the drawing's entry")),
@@ -53,12 +54,13 @@ func RegisterHostedOrders(s *server.MCPServer, d Deps) {
 		mcp.WithArray("conditions", mcp.Description(`With account "manager" only. `+conditionsHelp)),
 		mcp.WithArray("stop_rules", mcp.Description(`With account "manager" only. `+stopRulesHelp)),
 		mcp.WithObject("trail", mcp.Description(`With account "manager" only. `+trailHelp)),
+		mcp.WithString("replaces", mcp.Description(`With account "manager" only. `+replacesHelp)),
 		additive(false),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		switch req.GetString("account", "") {
 		case "paper":
 			if managerOnly(req) {
-				return mcp.NewToolResultError(`partials, stop_to_entry, conditions, stop_rules and trail are the order manager's: with account "paper", propose without them. Nothing was proposed.`), nil
+				return mcp.NewToolResultError(`partials, stop_to_entry, conditions, stop_rules, trail and replaces are the order manager's: with account "paper", propose without them (to change a waiting paper order, cancel it, then propose). Nothing was proposed.`), nil
 			}
 			return paperPropose(ctx, srv, req, orders.KindOpen), nil
 		case "manager":
@@ -158,5 +160,5 @@ func managerOnly(req mcp.CallToolRequest) bool {
 			return true
 		}
 	}
-	return req.GetBool("stop_to_entry", false)
+	return req.GetBool("stop_to_entry", false) || replacesOf(req) != ""
 }

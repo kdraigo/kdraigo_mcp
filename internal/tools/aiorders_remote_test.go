@@ -17,12 +17,19 @@ import (
 	"github.com/kdraigo/kdraigo_mcp/internal/orders"
 )
 
-const orderPlans = "/research/api/v1/dev/orders/plans"
+const (
+	orderPlans    = "/research/api/v1/dev/orders/plans"
+	orderManagers = "/research/api/v1/dev/orders/managers"
+)
 
 // remoteBackend is the local server with executor: remote, kdraigo faked by
-// routes.
+// routes. With no managers route, no manager reports (order_propose reads
+// them for the same-direction warning).
 func remoteBackend(t *testing.T, routes map[string]http.HandlerFunc) *server.MCPServer {
 	t.Helper()
+	if _, ok := routes[orderManagers]; !ok {
+		routes[orderManagers] = jsonReply(map[string]any{"managers": []any{}})
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h, ok := routes[r.URL.Path]
 		if !ok {
@@ -59,6 +66,69 @@ func TestOrders_RemoteProposes(t *testing.T) {
 	assert.Contains(t, out, "built by your order manager, waits for the user's yes")
 	assert.Contains(t, out, "15:05 UTC")
 	assert.Contains(t, out, "also while this computer is closed")
+}
+
+// F5: a proposal in the direction of what the manager already holds says so,
+// with the total lost if every stop fills, and is not refused.
+func TestOrders_RemoteProposeWarnsSameDirection(t *testing.T) {
+	var got map[string]any
+	tk := paperTicket() // BTCUSDT long, 99.66 USDT at its stop
+	s := remoteBackend(t, map[string]http.HandlerFunc{
+		orderPlans: recordBody(&got, http.StatusOK, map[string]any{"id": "rq-1", "executor": "om-bots-1", "status": "proposed",
+			"result":   map[string]any{"proposal": "p-1"},
+			"proposal": map[string]any{"id": "p-1", "kind": "open", "status": "pending", "ticket": tk, "executor": "om-bots-1", "expires_at": "2026-11-28T15:05:00Z"}}),
+		orderManagers: jsonReply(map[string]any{"managers": []any{
+			map[string]any{"id": "om-bots-1", "name": "bots-1", "venue": "binance_futures", "network": "mainnet", "online": true},
+		}}),
+		orderManagers + "/om-bots-1": jsonReply(map[string]any{"id": "om-bots-1", "name": "bots-1", "venue": "binance_futures", "network": "mainnet", "online": true,
+			"state": map[string]any{"positions": []any{
+				map[string]any{"symbol": "ETHUSDT", "side": "long", "qty": 0.5, "entry": 3000, "mark": 3010, "stop": 2980},
+				map[string]any{"symbol": "XRPUSDT", "side": "short", "qty": 100, "entry": 0.9, "mark": 0.9, "stop": 0.95},
+			}, "limits": map[string]any{"max_daily_loss": 15}}}),
+	})
+	out, isErr := call(t, s, "order_propose", map[string]any{"drawing_id": "ai_1", "entry_type": "market"})
+	require.False(t, isErr, out)
+	assert.Contains(t, out, "Same direction (long) on this account already: ETHUSDT long 0.5 (open), 10.00 USDT to its stop.")
+	assert.Contains(t, out, "With this order, 109.66 USDT is lost if every stop fills (before fees); the daily loss limit is 15.00 USDT, which that would reach.")
+	assert.NotContains(t, out, "XRPUSDT", "the other direction is not counted")
+	assert.Contains(t, out, "Proposal p-1, built by your order manager, waits for the user's yes")
+}
+
+// F3: replaces goes to the order manager; the ticket it built says what it
+// replaces, and the same-direction warning leaves that entry out. Not on a
+// paper wallet, locally or hosted.
+func TestOrders_RemoteReplaces(t *testing.T) {
+	var got map[string]any
+	tk := paperTicket()
+	tk.Replaces = &orderplan.Replaced{ID: "771", Side: orderplan.Long, Qty: 0.15, Price: 63900}
+	managers := jsonReply(map[string]any{"managers": []any{
+		map[string]any{"id": "om-bots-1", "name": "bots-1", "venue": "binance_futures", "network": "mainnet", "online": true},
+	}})
+	state := jsonReply(map[string]any{"id": "om-bots-1", "name": "bots-1", "venue": "binance_futures", "network": "mainnet", "online": true,
+		"state": map[string]any{"resting": []any{
+			map[string]any{"id": "rq-9", "symbol": "BTCUSDT", "side": "long", "entry_id": "771", "qty": 0.15, "entry": 63900, "stop": 63000},
+		}, "limits": map[string]any{"max_daily_loss": 15}}})
+	s := remoteBackend(t, map[string]http.HandlerFunc{
+		orderPlans: recordBody(&got, http.StatusOK, map[string]any{"id": "rq-1", "executor": "om-bots-1", "status": "proposed",
+			"result":   map[string]any{"proposal": "p-1"},
+			"proposal": map[string]any{"id": "p-1", "kind": "open", "status": "pending", "ticket": tk, "executor": "om-bots-1", "expires_at": "2026-11-28T15:05:00Z"}}),
+		orderManagers:                managers,
+		orderManagers + "/om-bots-1": state,
+	})
+	out, isErr := call(t, s, "order_propose", map[string]any{"drawing_id": "ai_1", "entry_type": "limit", "replaces": " 771 "})
+	require.False(t, isErr, out)
+	assert.Equal(t, "771", got["replaces"], "trimmed")
+	assert.Contains(t, out, "It REPLACES the waiting long 0.15 entry at 63900 (771): the same yes cancels that one and places this one; if it filled meanwhile, nothing new is placed.")
+	assert.NotContains(t, out, "Same direction", "the entry it replaces is not counted")
+
+	out, isErr = call(t, s, "order_propose", map[string]any{"drawing_id": "ai_1", "entry_type": "limit", "replaces": "771", "paper_wallet": "main"})
+	assert.True(t, isErr)
+	assert.Contains(t, out, "trail and replaces are placed and followed by the user's order manager")
+
+	h := hostedManager(t, map[string]http.HandlerFunc{})
+	out, isErr = call(t, h, "order_propose", map[string]any{"account": "paper", "drawing_id": "ai_1", "entry_type": "limit", "replaces": "771"})
+	assert.True(t, isErr)
+	assert.Contains(t, out, "trail and replaces are the order manager's")
 }
 
 // Take profit in parts: the partials go to the order manager, and the

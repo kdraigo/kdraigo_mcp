@@ -264,6 +264,10 @@ type PlanInput struct {
 	// Trail moves the stop after each closed bar once it started; the order
 	// manager checks it (v0.8.0 on).
 	Trail *orderplan.Trail `json:"trail,omitempty"`
+	// Replaces is an entry still waiting on the same pair that this order
+	// takes the place of: one yes cancels it and places this one (order
+	// manager v0.14.0 on).
+	Replaces string `json:"replaces,omitempty"`
 }
 
 // Partial is a part of the position taken at a price before the drawing's
