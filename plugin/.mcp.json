@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "kdraigo": {
+      "type": "http",
+      "url": "https://mcp.kdraigo.com/mcp"
+    }
+  }
+}

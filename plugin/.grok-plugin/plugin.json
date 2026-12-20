@@ -1,0 +1,21 @@
+{
+  "name": "kdraigo",
+  "displayName": "kdraigo",
+  "version": "1.0.0",
+  "description": "Research, backtest and run trading strategies with your own AI through the hosted kdraigo MCP server: labs, validation, charts, alerts.",
+  "author": {
+    "name": "kdraigo",
+    "url": "https://kdraigo.com"
+  },
+  "homepage": "https://kdraigo.com",
+  "repository": "https://github.com/kdraigo/kdraigo_mcp",
+  "privacyPolicyUrl": "https://kdraigo.com/privacy",
+  "license": "MIT",
+  "keywords": [
+    "kdraigo",
+    "kdraigo mcp",
+    "kdraigo strategy",
+    "kdraigo backtest",
+    "kdraigo lab"
+  ]
+}
