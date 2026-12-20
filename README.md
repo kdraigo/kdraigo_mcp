@@ -109,8 +109,8 @@ kdraigo-mcp install-skill --project <dir>    # <dir>/.claude/skills/<name>/SKILL
 
 The skills are built into the binary, so they always match its tools. Restart Claude Code to load them. Releases before v1.1.0 wrote flat `~/.claude/skills/<name>.md` files that Claude Code never loaded; the installer names any it finds so you can delete them.
 
-- [`kdraigo-strategy`](skills/kdraigo-strategy.md) — what the platform can do, open the research lab → write the hypothesis → check what was already done → run (`go run .` or the cloud workspace) → report → drill down → record → hand off, how to judge a result, and the pitfalls.
-- [`kdraigo-indicators`](skills/kdraigo-indicators.md) — choose the right technical indicator by intent and wire it via the SDK.
+- [`kdraigo-strategy`](plugin/skills/kdraigo-strategy/SKILL.md) — what the platform can do, open the research lab → write the hypothesis → check what was already done → run (`go run .` or the cloud workspace) → report → drill down → record → hand off, how to judge a result, and the pitfalls.
+- [`kdraigo-indicators`](plugin/skills/kdraigo-indicators/SKILL.md) — choose the right technical indicator by intent and wire it via the SDK.
 
 ---
 
@@ -328,7 +328,8 @@ kdraigo_mcp/
     render/                header + TSV rendering under the output cap
     tools/                 the MCP tools, embedded SDK + indicator docs
     vault/                 a research lab as a folder of markdown (pull, push)
-  skills/                  the skills, embedded into the binary
+  plugin/                  the Grok Build plugin: .mcp.json (the hosted server) and
+    skills/                the skills, also embedded into the binary
 ```
 
 ## Templates

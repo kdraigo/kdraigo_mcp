@@ -2,5 +2,5 @@
 .github
 bin
 *.md
-!skills/*.md
+!plugin/skills/*/SKILL.md
 !internal/tools/*.md

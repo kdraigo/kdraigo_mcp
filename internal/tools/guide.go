@@ -10,7 +10,7 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 
 	"github.com/kdraigo/kdraigo_mcp/internal/render"
-	"github.com/kdraigo/kdraigo_mcp/skills"
+	"github.com/kdraigo/kdraigo_mcp/plugin/skills"
 )
 
 // The kdraigo-strategy skill is the one source of the guide: get_guide serves
@@ -42,7 +42,7 @@ var guideTopics = []guideTopic{
 
 // skillBody is the kdraigo-strategy skill without its front matter.
 func skillBody() string {
-	b, err := fs.ReadFile(skills.FS, "kdraigo-strategy.md")
+	b, err := fs.ReadFile(skills.FS, "kdraigo-strategy/SKILL.md")
 	if err != nil {
 		return ""
 	}

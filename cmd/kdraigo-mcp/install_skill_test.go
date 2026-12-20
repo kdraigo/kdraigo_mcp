@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/kdraigo/kdraigo_mcp/skills"
+	"github.com/kdraigo/kdraigo_mcp/plugin/skills"
 )
 
 func TestInstallSkillWritesWhereClaudeCodeLooks(t *testing.T) {
@@ -44,16 +44,16 @@ func TestInstallSkillIntoAProject(t *testing.T) {
 	assert.ErrorContains(t, err, "is not a directory")
 }
 
-// Claude Code finds a skill by its folder, which install-skill names after
-// the file; the front matter has to agree.
-func TestEverySkillIsNamedAfterItsFile(t *testing.T) {
+// Claude Code and Grok Build find a skill by its folder, which install-skill
+// keeps; the front matter has to agree.
+func TestEverySkillIsNamedAfterItsFolder(t *testing.T) {
 	entries, err := fs.ReadDir(skills.FS, ".")
 	require.NoError(t, err)
-	require.NotEmpty(t, entries)
+	require.Len(t, entries, 2)
 	for _, e := range entries {
-		data, err := fs.ReadFile(skills.FS, e.Name())
+		require.True(t, e.IsDir(), e.Name())
+		data, err := fs.ReadFile(skills.FS, e.Name()+"/SKILL.md")
 		require.NoError(t, err)
-		name := strings.TrimSuffix(e.Name(), ".md")
-		assert.True(t, strings.HasPrefix(string(data), "---\nname: "+name+"\ndescription: "), "%s front matter", e.Name())
+		assert.True(t, strings.HasPrefix(string(data), "---\nname: "+e.Name()+"\ndescription: "), "%s front matter", e.Name())
 	}
 }

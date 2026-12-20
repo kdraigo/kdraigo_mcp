@@ -7,9 +7,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 
-	"github.com/kdraigo/kdraigo_mcp/skills"
+	"github.com/kdraigo/kdraigo_mcp/plugin/skills"
 )
 
 // installSkill writes the embedded skills where Claude Code looks for them:
@@ -49,14 +48,14 @@ func writeSkills(src fs.FS, root string, out io.Writer) error {
 		return err
 	}
 	for _, e := range entries {
-		if e.IsDir() || filepath.Ext(e.Name()) != ".md" {
+		if !e.IsDir() {
 			continue
 		}
-		data, err := fs.ReadFile(src, e.Name())
+		name := e.Name()
+		data, err := fs.ReadFile(src, name+"/SKILL.md")
 		if err != nil {
 			return err
 		}
-		name := strings.TrimSuffix(e.Name(), ".md")
 		dir := filepath.Join(root, name)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return fmt.Errorf("mkdir %s: %w", dir, err)
@@ -69,7 +68,7 @@ func writeSkills(src fs.FS, root string, out io.Writer) error {
 
 		// Releases before v1.1.0 wrote <name>.md straight into the skills
 		// folder, which Claude Code does not load.
-		if old := filepath.Join(root, e.Name()); fileExists(old) {
+		if old := filepath.Join(root, name+".md"); fileExists(old) {
 			fmt.Fprintf(out, "  %s is an older install that Claude Code never loaded; remove it\n", old)
 		}
 	}
